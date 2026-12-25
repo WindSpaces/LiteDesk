@@ -1,0 +1,9 @@
+﻿来源,协议,端口,策略,备注
+0.0.0.0/0,TCP,22,允许,SSH远程登录管理
+0.0.0.0/0,TCP,9443,允许,LiteDesk远程桌面WSS信令
+0.0.0.0/0,TCP,3478,允许,Coturn STUN和TURN(TCP)
+0.0.0.0/0,UDP,3478,允许,Coturn STUN和TURN(UDP)
+0.0.0.0/0,UDP,49152-49252,允许,Coturn TURN音视频中继端口段
+0.0.0.0/0,TCP,8765,允许,Antigravity原生对话入口
+0.0.0.0/0,TCP,7000,允许,frps内网穿透控制端口
+0.0.0.0/0,ICMP,ALL,允许,Ping连通性测试

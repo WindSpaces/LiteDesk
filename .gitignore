@@ -1,0 +1,59 @@
+# Rust
+/target/
+/target-host-bundle/
+**/target/
+Cargo.lock
+
+# Node / Frontend
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vite/
+
+# Tauri & Windows bundles
+client/src-tauri/gen/android/app/build/
+client/src-tauri/gen/android/.gradle/
+client/src-tauri/resources/*.exe
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/captures/
+android/.externalNativeBuild/
+android/.cxx/
+android/local.properties
+android/keystore/
+android/app/src/main/assets/litedesk/index.html
+android/app/src/main/assets/litedesk/assets/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Runtime secrets, credentials, configs & logs
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.log
+.env
+.env.*
+litedesk-server.toml
+litedesk-host.toml
+litedesk-runtime.json
+credentials.json
+vps-config.json
+bridge/data/
+__pycache__/
+*.pyc
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

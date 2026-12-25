@@ -1,0 +1,33 @@
+# LiteDesk 信令服务端示例配置（部署到 Linux 小服务器时复制为 litedesk-server.toml）
+
+# 监听端口（记得在云厂商安全组放行 TCP 9443）
+listen = "0.0.0.0:9443"
+
+# 你的 Linux 小服务器公网 IP（或域名，无域名直接填公网 IP 即可）
+# 服务端首次启动会自动生成包含此 IP 的自签 TLS 证书，并在日志中打印 SHA-256 指纹
+public_host = "YOUR_SERVER_PUBLIC_IP"
+
+# 私有服务器访问令牌（强烈建议修改为一串随机字符，防止陌生人扫描蹭用你的服务器）
+server_token = "CHANGE_ME_TO_A_RANDOM_SECRET"
+
+# 是否禁用 TLS（默认 false 即启用 WSS 加密，除非前面挂了 Nginx/Caddy 反代否则保持 false）
+plain_ws = false
+
+# TLS 证书存放路径（首次启动不存在会自动生成）
+cert_path = "certs/server.crt"
+key_path = "certs/server.key"
+
+# 公共 STUN 列表（用于优先 P2P 打洞直连，不消耗小服务器流量）
+stun_urls = [
+    "stun:stun.miwifi.com:3478",
+    "stun:stun.qq.com:3478",
+]
+
+# coturn STUN/TURN 端口（记得在安全组放行 TCP/UDP 3478 以及 UDP 49152-49252）
+turn_port = 3478
+
+# 必须与 turnserver.conf 中的 static-auth-secret 保持完全一致
+turn_secret = "CHANGE_ME_TO_MATCH_COTURN_SECRET"
+
+# 临时 TURN 凭证有效期（秒）
+turn_ttl_secs = 43200

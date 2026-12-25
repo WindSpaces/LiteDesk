@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_connect"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_connect"
+        android:shortcutShortLabel="@string/shortcut_connect_short"
+        android:shortcutLongLabel="@string/shortcut_connect_long">
+        <intent
+            android:action="com.antigravity.mobile.ACTION_QUICK_CONNECT"
+            android:targetPackage="com.antigravity.mobile"
+            android:targetClass="com.antigravity.mobile.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="scan_qr"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_qr"
+        android:shortcutShortLabel="@string/shortcut_qr_short"
+        android:shortcutLongLabel="@string/shortcut_qr_long">
+        <intent
+            android:action="com.antigravity.mobile.ACTION_SCAN_QR"
+            android:targetPackage="com.antigravity.mobile"
+            android:targetClass="com.antigravity.mobile.MainActivity" />
+    </shortcut>
+</shortcuts>

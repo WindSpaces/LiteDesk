@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Antigravity</string>
+    <string name="share_target_label">在 Antigravity 中打开</string>
+    <string name="open_link_label">用 Antigravity 打开</string>
+    <string name="shortcut_connect_short">一键直连</string>
+    <string name="shortcut_connect_long">直连默认 Antigravity 入口</string>
+    <string name="shortcut_qr_short">扫码连接</string>
+    <string name="shortcut_qr_long">扫描桌面端 Remote Control 二维码</string>
+</resources>

@@ -1,0 +1,31 @@
+# coturn 精简生产配置（适用于小带宽 Linux VPS）
+# 放行防火墙/安全组：TCP 3478, UDP 3478, UDP 49152-49252
+
+listening-port=3478
+fingerprint
+lt-cred-mech
+
+# 使用临时 HMAC-SHA1 动态凭证，避免被公网滥用中继流量
+use-auth-secret
+static-auth-secret=CHANGE_ME_TO_MATCH_COTURN_SECRET
+
+realm=litedesk.local
+
+# 限制中继端口范围（小个人自用 100 个端口绰绰有余，安全组更好配）
+min-port=49152
+max-port=49252
+
+# 如果你的云服务器有独立内网 IP（如阿里云/腾讯云），建议显式指定 external-ip=公网IP/内网IP
+# external-ip=YOUR_PUBLIC_IP/YOUR_PRIVATE_IP
+
+# 禁止中继访问本机/内网敏感地址，防 SSRF
+no-multicast-peers
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=::1
+
+# 轻量化日志
+simple-log
+no-cli

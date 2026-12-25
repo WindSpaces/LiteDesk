@@ -1,0 +1,8 @@
+CidrBlock,Protocol,Port,Action,FirewallRuleDescription
+0.0.0.0/0,TCP,22,ACCEPT,SSH登录管理
+0.0.0.0/0,TCP,9443,ACCEPT,LiteDesk远程桌面WSS信令
+0.0.0.0/0,TCP,3478,ACCEPT,Coturn-STUN-TURN-TCP
+0.0.0.0/0,UDP,3478,ACCEPT,Coturn-STUN-TURN-UDP
+0.0.0.0/0,UDP,49152-49252,ACCEPT,Coturn-TURN媒体中继端口段
+0.0.0.0/0,TCP,8765,ACCEPT,Antigravity原生对话入口
+0.0.0.0/0,TCP,7000,ACCEPT,frps内网穿透控制端口
