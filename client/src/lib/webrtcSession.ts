@@ -3,11 +3,15 @@ import {
   DC_FILE_TRANSFER,
   DC_INPUT_FAST,
   STANDARD_CONTROL_PERMISSIONS,
+  encodeGamepadState,
   encodeMouseMoveAbs,
   encodeMouseMoveRel,
   encodeMouseWheel,
+  type AndroidNavAction,
   type ConnectionProfile,
   type ControlMessage,
+  type GamepadStatePayload,
+  type HostCapabilities,
   type HudStats,
   type IceServerConfig,
   type MouseButton,
@@ -61,7 +65,12 @@ export interface SessionCallbacks {
     expiresAtMs: number,
     windowSecs: number
   ) => void;
-  onHostInfo: (hostName: string) => void;
+  onHostInfo: (hostName: string, capabilities?: HostCapabilities) => void;
+  onGamepadRumble?: (
+    padIndex: number,
+    largeMotor: number,
+    smallMotor: number
+  ) => void;
   onTransientState?: (message: string | null) => void;
   onInterrupted: (reason: string, terminal: boolean) => void;
 }
@@ -316,6 +325,18 @@ export class RemoteSessionController {
     this.sendControl({ type: "trigger_special_combo", combo });
   }
 
+  sendAndroidAction(action: AndroidNavAction): void {
+    this.sendControl({ type: "android_action", action });
+  }
+
+  sendGamepadState(gp: GamepadStatePayload, reliable = false): void {
+    if (!reliable && this.dcFast?.readyState === "open") {
+      this.dcFast.send(encodeGamepadState(gp));
+      return;
+    }
+    this.sendControl({ type: "gamepad_state", ...gp });
+  }
+
   private clearGraceTimer(): void {
     if (this.graceTimer !== null) {
       window.clearTimeout(this.graceTimer);
@@ -343,7 +364,12 @@ export class RemoteSessionController {
     switch (msg.type) {
       case "session_approved": {
         this.sessionId = msg.session_id;
-        this.callbacks.onHostInfo(msg.host_name);
+        this.hud = {
+          ...this.hud,
+          hostOs: (msg.host_capabilities?.os || "windows").toLowerCase(),
+        };
+        this.callbacks.onHostInfo(msg.host_name, msg.host_capabilities);
+        this.callbacks.onHudUpdate({ ...this.hud });
         if (this.isResumeAttempt) {
           this.callbacks.onPhaseChange(
             "negotiating",
@@ -626,8 +652,15 @@ export class RemoteSessionController {
           controllerName: nextCtrlName,
           inputPaused: nextPaused,
           qualityTier,
+          gamepadVigemAvailable: Boolean(msg.gamepad_vigem_available),
         };
         this.callbacks.onHudUpdate({ ...this.hud });
+      } else if (msg.type === "gamepad_rumble") {
+        this.callbacks.onGamepadRumble?.(
+          msg.pad_index ?? 0,
+          msg.large_motor ?? 0,
+          msg.small_motor ?? 0
+        );
       } else if (msg.type === "clipboard_sync") {
         // PRIV-01: Never touch local clipboard unless user explicitly enabled auto-sync for this session.
         if (!this.clipboardAutoSync || !this.hud.permissions.clipboard) return;

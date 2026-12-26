@@ -1,8 +1,8 @@
 # LiteDesk
 
-**轻量、安全、低延迟的自托管跨端远程桌面系统**（Windows 被控端 + Linux 私有信令/中继服务 + Windows Tauri 桌面客户端 + Android 原生客户端）。
+**轻量、安全、低延迟的自托管跨端远程桌面与远程游戏系统**（Windows 被控端 + Linux 私有信令/中继服务 + Windows Tauri 桌面客户端 + **独立纯远程控制 Android 客户端 `android-litedesk`** + Android 伴侣端 `android`）。
 
-全栈采用 **Rust + WebRTC + Tauri 2.0 + React/TypeScript + Kotlin Jetpack Compose** 构建，围绕「默认安全、显式授权、短时可恢复、硬件零拷贝低延迟」设计。
+全栈采用 **Rust + WebRTC + Tauri 2.0 + React/TypeScript + Kotlin Jetpack Compose** 构建，围绕「默认安全、显式授权、PC↔手机双向控制、游戏模式与手柄适配、硬件零拷贝低延迟」设计。
 
 ---
 
@@ -11,22 +11,27 @@
 ### 1. 超低延迟音视频与硬件零拷贝管线
 - **DXGI + GPU 硬编**：DXGI Desktop Duplication 显存抓屏 + 光标合成 + D3D11 GPU BGRA→NV12 色彩转换 + Windows Media Foundation 硬件 H.264 编码（自动调用 NVENC / QSV / AMF，无硬编自动回退软编）。
 - **P2P 直连优先 + 私有 TURN 兜底**：优先 STUN/ICE 打洞直连，对称 NAT 下自动切换至自建 `coturn` 中继并动态控码，适配小带宽云服务器。
-- **画质 / 帧率自由切换 + 智能稳延迟**：支持 30 / 60 / 90fps 与超清 / 高清 / 标清 / 流畅档位切换，结合实时 RTT/丢包自适应调节，兼顾清晰度与操作跟手度。
-- **桌面音频与 5 字节紧凑输入**：WASAPI Loopback 捕获桌面声音 + Rust Opus 编码；高频鼠标移动与按键经 5 字节紧凑二进制包发送。
+- **画质 / 帧率自由切换 + 智能稳延迟**：支持 30 / 60 / 90fps 与超清 / 高清 / 标清 / 流畅档位切换，结合实时 RTT/丢包自适应调节。
+- **桌面音频与紧凑二进制输入**：WASAPI Loopback 捕获桌面声音 + Rust Opus 编码；高频鼠标移动与 16 字节手柄状态经快速通道发送，被控端内置非阻塞最小按压保底（28ms），防止网络合包造成游戏丢帧。
 
-### 2. 默认安全与显式权限控制（v3.4）
-- **最小默认权限**：默认「允许控制」仅授予**查看画面 + 鼠标 + 键盘**；剪贴板、桌面声音、安全文件传输与管理员/UAC 操作默认关闭，须在审批时逐项勾选，并在被控端协议层强制校验。
-- **后台原生系统通知与托盘常驻**：Windows 最小化或关闭到托盘后，新连接请求会触发原生 WinRT 系统通知（按会话去重，点击仅唤起主窗并定位高亮审批卡片，不在通知中直接放权）。
-- **一次性临时邀请与深链接确认**：支持 `litedesk://invite` 与 HTTPS 邀请二维码/链接，**不含长期密码**；PC 与 Android 冷/热启动扫码或点开链接一律先展示目标设备、服务器、角色、权限摘要与有效期，经用户确认后才发起申请。
-- **可信设备权限绑定**：每台可信设备独立持久化角色上限、权限掩码与是否允许无人值守；观看者或受限设备无法借重连或免审批模式提权。
-- **短时安全断线恢复**：仅在内存颁发高熵短时恢复令牌（信令服仅存 SHA-256 哈希，支持 1–5 分钟窗口），断线恢复不重复消耗单次邀请、不弹出重复审批；一旦停止、踢出、拒绝或降权即立即吊销。
-- **无域名安全连接**：信令服自动生成自签 TLS 证书并输出 SHA-256 指纹，客户端在底层固定校验指纹；密码采用 Argon2id 哈希存储并防爆破限流；媒体与数据通道强制 DTLS-SRTP 加密。
+### 2. PC↔Android 双向远程控制与独立纯控制 App（`android-litedesk/`）
+- **独立纯远程控制 App（`com.litedesk.mobile`）**：聚焦远程控制与被控共享，采用 `arm64-v8a` 精简架构（安装包约 15 MB），与 `android/` 伴侣端互不冲突、可并存安装。
+- **电脑远程控制手机（免 Root）**：基于 Android `MediaProjection` + 原生 WebRTC 硬件 H.264 推流 + `AccessibilityService` 注入点击/滑动/返回/主页/多任务/通知栏操作；支持一次性邀请二维码、Argon2id 密码验证、连入审批与一键暂停输入。
+- **内置云端 OTA 检查更新**：支持 App 启动静默检查、设置页下载进度条、SHA-256 完整性校验与系统安装器一键升级（配套 `deploy/ota_server.py v3.1.0` 独立通道 `/api/litedesk-mobile/*`）。
 
-### 3. 跨端体验与安全文件传输
-- **受控目录双向文件传输**：默认不开放整盘浏览，仅在被控端明确授权目录后支持分片上传/下载、进度与速度展示、暂停续传和防静默覆盖冲突处理。
-- **多端并发与角色协作**：支持多台设备同时观看，单控制者或显式多控协作，被控端可随时一键暂停远端输入、单独禁用鼠标/键盘、降级或踢出任意连接。
-- **Android 原生客户端**：Jetpack Compose + Material 3 原生壳 + `WebViewAssetLoader` + OkHttp 证书指纹校验信令桥接；支持触控板/直触模式、双指缩放拖屏、中文输入法上屏，且 360px 竖屏/横屏下所有主要交互目标均 ≥ 44×44px。
-- **UAC 与锁屏支持**：通过 `litedesk-service`（Windows `LocalSystem` 服务）拉起高权限被控进程，支持管理员弹窗与安全桌面操作。
+### 3. 游戏模式、实体手柄适配与 PC 独占键鼠（v3.5）
+- **手机端游戏模式（参考 UU 远程交互）**：
+  - 左侧动态浮现 WASD 摇杆 + 外环自动 Shift 冲刺 + 右侧滑屏 3D 视角控制。
+  - 内置 4 套开箱即用预设（`FPS 射击`、`动作 RPG`、`MOBA / 策略`、`极简 WASD`），所有虚拟技能键均带 `65ms` 最小按压保底与高频连点保护，确保左键/E/Q/F 等单点技能 100% 触发。
+  - 键位自定义整合于「⚙ 游戏设置」居中弹窗，支持新增/删除自定义按键与可视化拖动改位，点「保存生效」应用。
+- **通用实体手柄适配**：支持蓝牙 / USB-OTG Xbox、PS DualSense/DS4、Switch Pro 及第三方手柄；Windows 被控端自动检测 ViGEmBus 驱动实现原生 Xbox 360 虚拟手柄透传与游戏震动回传，未安装驱动时自动回退免驱键鼠映射。
+- **PC 端原生游戏锁定与系统键独占**：
+  - 点击顶部 `🎮 游戏` 启用 **Pointer Lock 360° 无限相对视角 + Win32 `ClipCursor` 防划出约束**，隐藏并锁定本机光标防止玩游戏时鼠标划出屏幕；按 **`Ctrl + Alt`** 或 `Alt + Tab` 随时安全释放。
+  - Windows 桌面端通过独立线程底层键盘钩子 `WH_KEYBOARD_LL` 独占拦截左/右 **`Win` 键**，焦点在远程窗口时按 `Win` / `Win+D` / `Win+E` / `Win+R` **仅作用于远端电脑**，不会同时呼出两台电脑开始菜单。
+
+### 4. 默认安全与显式权限控制
+- **最小默认权限**：默认「允许控制」仅授予**查看画面 + 鼠标 + 键盘**；剪贴板、桌面声音、安全文件传输与管理员/UAC 操作默认关闭，须审批显式勾选并在被控端强制校验。
+- **后台原生通知、单次邀请与可信设备绑定**：支持 `litedesk://invite` 与 HTTPS 邀请链接/二维码（不含长期密码）、可信设备独立权限上限、短时内存恢复令牌、受控目录双向文件传输与 UAC 安全桌面控制。
 
 ---
 
@@ -35,14 +40,14 @@
 ```text
 LiteDesk/
 ├── crates/
-│   ├── protocol/          # 信令 JSON 协议、权限掩码、5 字节输入包与分片文件帧
+│   ├── protocol/          # 信令 JSON 协议、权限掩码、5 字节鼠标与 16 字节手柄二进制帧、分片文件协议
 │   ├── server/            # Linux/Windows 轻量信令服、临时邀请校验、TURN 临时凭证签发
-│   ├── host-agent/        # Windows 被控端（DXGI 抓屏、硬件 H.264、WASAPI、输入注入、文件传输）
+│   ├── host-agent/        # Windows 被控端（DXGI 抓屏、硬编 H.264、WASAPI、ViGEmBus 虚拟手柄、输入防抖、文件传输）
 │   └── host-service/      # Windows LocalSystem 服务守护（UAC / 锁屏控制）
-├── client/                # Tauri 2.0 桌面客户端 + React/TypeScript 前端（同步供 Android WebView 复用）
-├── android/               # Android 原生控制器 App（Kotlin + Jetpack Compose + Material 3）
-├── deploy/                # Linux 服务端一键安装脚本、coturn 模板、OTA 服务与防火墙规则模板
-├── .github/workflows/     # 干净环境 CI（前端构建、Rust 全量闭环测试、Tauri & Android 测试）
+├── client/                # Tauri 2.0 桌面客户端（含 Win 键钩子/ClipCursor）+ 共享 React/TS 前端
+├── android-litedesk/      # 独立纯远程控制 Android App（PC↔手机双向控制 + 游戏模式 + 实体手柄 + 云端 OTA）
+├── android/               # Antigravity Android 伴侣端（官方入口 + LiteDesk 控制 + 游戏模式与手柄 + OTA）
+├── deploy/                # Linux 服务端一键安装脚本、coturn 模板、多端云端 OTA 服务 (v3.1.0) 与防火墙模板
 ├── build-pc-client.ps1    # Windows 一键编译打包脚本（输出 NSIS 安装包、便携版与构建溯源清单）
 ├── start-local-demo.ps1   # Windows 本机一键联调脚本
 ├── .nvmrc                 # 固定 Node.js LTS 版本声明
@@ -58,6 +63,7 @@ LiteDesk/
 - **Rust**：stable 工具链（`cargo` / `rustc`）
 - **Node.js**：`>= 20 LTS`（推荐见 [`.nvmrc`](.nvmrc) 中的 `22.14.0`）
 - **Android 构建（可选）**：JDK 17 + Android SDK（API 35）
+- **Windows 原生 Xbox 手柄透传（可选）**：在被控电脑安装 [ViGEmBus](https://github.com/nefarius/ViGEmBus) 驱动（未安装时自动使用免驱键鼠映射）
 
 ### 1. 本机快速联调（Windows）
 
@@ -94,6 +100,7 @@ journalctl -u litedesk-server -n 30
 - `TCP 9443`：WSS 信令服务
 - `TCP/UDP 3478`：STUN / TURN 中继
 - `UDP 49152-49252`：TURN 媒体中继端口段
+- `TCP 8765`（可选）：自托管云端 OTA 更新服务（`deploy/ota_server.py`）
 
 ### 3. 打包 Windows 桌面客户端
 
@@ -107,16 +114,16 @@ journalctl -u litedesk-server -n 30
 - `LiteDesk-v<version>-win-x64-portable.exe`
 - `build-provenance-v<version>.json`（包含提交哈希、工具链版本、测试状态与 SHA-256）
 
-### 4. 构建 Android 客户端
+### 4. 构建独立纯远程控制 Android 客户端（`android-litedesk/`）
 
 ```powershell
-cd android
+cd android-litedesk
 
-# 运行单元测试并打包（默认自动同步构建干净的前端 WebView 资产）
+# 自动从 ../client 构建干净 WebView 资产、运行单元测试并打包 arm64-v8a Release APK
 .\build-apk.ps1
 ```
 
-如需构建**已签名正式版 APK**，请通过环境变量传入签名信息（切勿将 keystore 或密码提交到仓库）：
+如需构建**已签名正式版 APK**（切勿将 keystore 或密码提交到仓库），通过环境变量传入签名信息（同样适用于 `android/` 伴侣端）：
 
 ```powershell
 $env:LITEDESK_KEYSTORE_PATH  = "keystore/release.jks"
@@ -142,11 +149,15 @@ cd ..
 $env:LITEDESK_SUPPRESS_TOAST = "1"
 cargo test --workspace
 
-# 3. Tauri 桌面壳单元测试（托盘/Toast/协议/凭据存储）
+# 3. Tauri 桌面壳单元测试（托盘/Toast/协议/凭据存储/底层键盘钩子映射）
 cargo test --manifest-path client/src-tauri/Cargo.toml --lib
 
-# 4. Android Kotlin 单元测试
-cd android
+# 4. 独立纯控制 Android App 单元测试（邀请链接/Argon2id/手柄映射）
+cd android-litedesk
+.\gradlew.bat :app:testDebugUnitTest
+
+# 5. Antigravity 伴侣 Android App 单元测试
+cd ..\android
 .\gradlew.bat :app:testDebugUnitTest
 ```
 

@@ -28,6 +28,17 @@ android/local.properties
 android/keystore/
 android/app/src/main/assets/litedesk/index.html
 android/app/src/main/assets/litedesk/assets/
+android-litedesk/.gradle/
+android-litedesk/.kotlin/
+android-litedesk/build/
+android-litedesk/app/build/
+android-litedesk/captures/
+android-litedesk/.externalNativeBuild/
+android-litedesk/.cxx/
+android-litedesk/local.properties
+android-litedesk/keystore/
+android-litedesk/app/src/main/assets/litedesk/index.html
+android-litedesk/app/src/main/assets/litedesk/assets/
 *.iml
 *.apk
 *.aab

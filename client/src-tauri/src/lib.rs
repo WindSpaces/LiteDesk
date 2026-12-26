@@ -1,5 +1,6 @@
 mod cred_store;
 mod host_manager;
+mod input_capture;
 mod native_files;
 mod os_notify;
 mod tls;
@@ -25,6 +26,7 @@ struct SignalingConn {
 struct AppState {
     conn: Arc<Mutex<Option<SignalingConn>>>,
     host: host_manager::HostManager,
+    input_capture: input_capture::InputCaptureManager,
     downloads: native_files::ClientDownloadManager,
     pending_deep_link: Arc<StdMutex<Option<String>>>,
     allow_exit: Arc<AtomicBool>,
@@ -551,6 +553,18 @@ async fn set_fullscreen(app: AppHandle, fullscreen: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
+fn set_pc_input_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    capture_system_keys: bool,
+    lock_cursor: bool,
+) -> Result<(), String> {
+    state
+        .input_capture
+        .set_capture(&app, capture_system_keys, lock_cursor)
+}
+
+#[tauri::command]
 async fn update_host_file_scope(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -689,6 +703,8 @@ pub fn run() {
     let host_for_setup = app_state.host.clone();
     let host_for_close = app_state.host.clone();
     let host_for_exit = app_state.host.clone();
+    let capture_for_window = app_state.input_capture.clone();
+    let capture_for_exit = app_state.input_capture.clone();
     let allow_exit_for_close = Arc::clone(&app_state.allow_exit);
     let allow_exit_for_tray = Arc::clone(&app_state.allow_exit);
     let pending_dl_for_setup = Arc::clone(&app_state.pending_deep_link);
@@ -782,13 +798,23 @@ pub fn run() {
         })
         .on_window_event(move |window, event| {
             #[cfg(not(target_os = "android"))]
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if !allow_exit_for_close.load(Ordering::Acquire)
-                    && host_for_close.should_minimize_to_tray()
-                {
-                    api.prevent_close();
-                    let _ = window.hide();
+            match event {
+                tauri::WindowEvent::Focused(focused) => {
+                    capture_for_window.on_window_focus_changed(*focused);
                 }
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    capture_for_window.on_window_focus_changed(false);
+                    if !allow_exit_for_close.load(Ordering::Acquire)
+                        && host_for_close.should_minimize_to_tray()
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+                tauri::WindowEvent::Destroyed => {
+                    capture_for_window.shutdown();
+                }
+                _ => {}
             }
             #[cfg(target_os = "android")]
             let _ = (window, event);
@@ -839,12 +865,14 @@ pub fn run() {
             send_signal,
             disconnect_signaling,
             set_fullscreen,
+            set_pc_input_capture,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LiteDesk Tauri application");
 
     app.run(move |_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            capture_for_exit.shutdown();
             os_notify::clear_current_client_pid();
             host_for_exit.on_app_exit();
         }

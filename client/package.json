@@ -1,7 +1,7 @@
 {
   "name": "litedesk-client",
   "private": true,
-  "version": "3.4.0",
+  "version": "3.5.3",
   "packageManager": "npm@10.9.2",
   "engines": {
     "node": ">=20.18.0 <27.0.0",

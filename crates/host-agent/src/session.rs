@@ -840,6 +840,7 @@ impl ActiveRemoteSession {
                                 permissions: Some(cur_perms),
                                 controller_name: cur_ctrl_name,
                                 input_paused: input_ctrl.is_input_paused(),
+                                gamepad_vigem_available: input_ctrl.is_gamepad_vigem_available(),
                             };
                             if let Ok(payload) = serde_json::to_string(&pong) {
                                 let _ = dc_reply.send_text(payload).await;
@@ -851,6 +852,43 @@ impl ActiveRemoteSession {
                     }
                 })
             }));
+        }
+
+        // Forward ViGEmBus Xbox 360 rumble feedback back to active controller(s).
+        {
+            let mut rumble_rx = input.subscribe_gamepad_rumble();
+            let dc_rumble = Arc::clone(&dc_ctrl);
+            let role_rumble = Arc::clone(&role_state);
+            let mut stop_rumble = stop_rx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = stop_rumble.changed() => break,
+                        res = rumble_rx.recv() => {
+                            match res {
+                                Ok(ev) => {
+                                    let is_ctrl = role_rumble
+                                        .lock()
+                                        .map(|g| *g == SessionRole::Controller)
+                                        .unwrap_or(false);
+                                    if is_ctrl {
+                                        let msg = ControlMessage::GamepadRumble {
+                                            pad_index: ev.pad_index,
+                                            large_motor: ev.large_motor,
+                                            small_motor: ev.small_motor,
+                                        };
+                                        if let Ok(json) = serde_json::to_string(&msg) {
+                                            let _ = dc_rumble.send_text(json).await;
+                                        }
+                                    }
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                            }
+                        }
+                    }
+                }
+            });
         }
 
         // Forward local Windows clipboard changes ONLY when permission AND auto-sync are enabled (PRIV-01).

@@ -1,0 +1,15 @@
+.gradle/
+.kotlin/
+.idea/
+build/
+app/build/
+dist/
+local.properties
+keystore/
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+app/src/main/assets/litedesk/index.html
+app/src/main/assets/litedesk/assets/

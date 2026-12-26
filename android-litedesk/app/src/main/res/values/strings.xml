@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiteDesk 远程控制</string>
+    <string name="invite_link_label">LiteDesk 远程邀请</string>
+    <string name="accessibility_service_label">LiteDesk 远控触控服务</string>
+    <string name="accessibility_service_desc">仅在您主动开启「共享本机」并批准远端连接后，用于将远端电脑/手机的点击、滑动、输入与返回/主页指令转换为本机手势操作。未开启共享时不会执行任何操作。</string>
+</resources>

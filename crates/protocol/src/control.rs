@@ -10,8 +10,28 @@ pub enum FastInputError {
     UnknownOpcode(u8),
 }
 
-/// High-frequency mouse packets transmitted over the unordered/unreliable DataChannel (`input-fast`).
-/// Wire format is fixed 5 bytes, little-endian: `[opcode: u8, a: 2 bytes, b: 2 bytes]`.
+/// Compact Xbox 360 / XInput compatible controller state (16-byte wire format when sent via `input-fast`).
+/// `buttons` uses the standard XInput bitmask:
+/// `0x0001` DPadUp, `0x0002` DPadDown, `0x0004` DPadLeft, `0x0008` DPadRight,
+/// `0x0010` Start, `0x0020` Back, `0x0040` LThumb, `0x0080` RThumb,
+/// `0x0100` LB, `0x0200` RB, `0x0400` Guide, `0x1000` A, `0x2000` B, `0x4000` X, `0x8000` Y.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadState {
+    #[serde(default)]
+    pub pad_index: u8,
+    pub buttons: u16,
+    pub lt: u8,
+    pub rt: u8,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+}
+
+/// High-frequency input packets transmitted over the unordered/unreliable DataChannel (`input-fast`).
+/// - Mouse packets (`0x01..=0x03`): 5 bytes little-endian `[opcode: u8, a: 2 bytes, b: 2 bytes]`.
+/// - Gamepad packet (`0x04`): 16 bytes little-endian `[0x04, buttons(u16), lt(u8), rt(u8), lx(i16), ly(i16), rx(i16), ry(i16), pad_index(u8), 0, 0]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FastInputEvent {
     /// Absolute normalized pointer coordinates across the primary display (`0..=65535`).
@@ -20,13 +40,17 @@ pub enum FastInputEvent {
     MouseMoveRel { dx: i16, dy: i16 },
     /// Mouse wheel delta (positive `dy` scrolls up, positive `dx` scrolls right).
     MouseWheel { dx: i16, dy: i16 },
+    /// Full controller axis + button snapshot for native Xbox 360 virtual gamepad passthrough.
+    GamepadState(GamepadState),
 }
 
 impl FastInputEvent {
     pub const WIRE_LEN: usize = 5;
+    pub const GAMEPAD_WIRE_LEN: usize = 16;
     pub const OP_MOUSE_MOVE_ABS: u8 = 0x01;
     pub const OP_MOUSE_MOVE_REL: u8 = 0x02;
     pub const OP_MOUSE_WHEEL: u8 = 0x03;
+    pub const OP_GAMEPAD_STATE: u8 = 0x04;
 
     pub fn encode(&self) -> [u8; Self::WIRE_LEN] {
         match *self {
@@ -45,10 +69,66 @@ impl FastInputEvent {
                 let y = dy.to_le_bytes();
                 [Self::OP_MOUSE_WHEEL, x[0], x[1], y[0], y[1]]
             }
+            Self::GamepadState(_) => [Self::OP_GAMEPAD_STATE, 0, 0, 0, 0],
+        }
+    }
+
+    pub fn encode_bytes(&self) -> Vec<u8> {
+        match *self {
+            Self::GamepadState(g) => {
+                let b = g.buttons.to_le_bytes();
+                let lx = g.lx.to_le_bytes();
+                let ly = g.ly.to_le_bytes();
+                let rx = g.rx.to_le_bytes();
+                let ry = g.ry.to_le_bytes();
+                vec![
+                    Self::OP_GAMEPAD_STATE,
+                    b[0],
+                    b[1],
+                    g.lt,
+                    g.rt,
+                    lx[0],
+                    lx[1],
+                    ly[0],
+                    ly[1],
+                    rx[0],
+                    rx[1],
+                    ry[0],
+                    ry[1],
+                    g.pad_index,
+                    0,
+                    0,
+                ]
+            }
+            other => other.encode().to_vec(),
         }
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, FastInputError> {
+        if bytes.is_empty() {
+            return Err(FastInputError::TooShort {
+                expected: Self::WIRE_LEN,
+                actual: 0,
+            });
+        }
+        if bytes[0] == Self::OP_GAMEPAD_STATE {
+            if bytes.len() < Self::GAMEPAD_WIRE_LEN {
+                return Err(FastInputError::TooShort {
+                    expected: Self::GAMEPAD_WIRE_LEN,
+                    actual: bytes.len(),
+                });
+            }
+            return Ok(Self::GamepadState(GamepadState {
+                buttons: u16::from_le_bytes([bytes[1], bytes[2]]),
+                lt: bytes[3],
+                rt: bytes[4],
+                lx: i16::from_le_bytes([bytes[5], bytes[6]]),
+                ly: i16::from_le_bytes([bytes[7], bytes[8]]),
+                rx: i16::from_le_bytes([bytes[9], bytes[10]]),
+                ry: i16::from_le_bytes([bytes[11], bytes[12]]),
+                pad_index: bytes[13],
+            }));
+        }
         if bytes.len() < Self::WIRE_LEN {
             return Err(FastInputError::TooShort {
                 expected: Self::WIRE_LEN,
@@ -75,7 +155,7 @@ impl FastInputEvent {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum MouseButton {
     Left,
@@ -101,6 +181,20 @@ pub enum SpecialCombo {
     TaskManager,
     LockScreen,
     ShowDesktop,
+}
+
+/// Native Android system navigation/hardware actions for PC-to-Android remote control.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AndroidNavAction {
+    Back,
+    Home,
+    Recents,
+    Notifications,
+    QuickSettings,
+    LockScreen,
+    VolumeUp,
+    VolumeDown,
 }
 
 /// Role assigned by the host to each remote participant (AUTH-04).
@@ -307,6 +401,22 @@ pub enum ControlMessage {
         combo: SpecialCombo,
     },
 
+    /// Execute native system navigation actions when controlling an Android host.
+    AndroidAction {
+        action: AndroidNavAction,
+    },
+
+    /// Reliable fallback for gamepad snapshots (e.g. final button release / disconnect reset).
+    GamepadState(GamepadState),
+
+    /// Host-to-client force feedback / rumble triggered by Windows ViGEmBus Xbox 360 emulation.
+    GamepadRumble {
+        #[serde(default)]
+        pad_index: u8,
+        large_motor: u8,
+        small_motor: u8,
+    },
+
     /// Client-to-host latency probe.
     StatsPing {
         seq: u32,
@@ -338,6 +448,8 @@ pub enum ControlMessage {
         controller_name: Option<String>,
         #[serde(default)]
         input_paused: bool,
+        #[serde(default)]
+        gamepad_vigem_available: bool,
     },
 }
 
@@ -364,6 +476,20 @@ mod tests {
             let decoded = FastInputEvent::decode(&encoded).unwrap();
             assert_eq!(ev, decoded);
         }
+
+        let gp = FastInputEvent::GamepadState(GamepadState {
+            pad_index: 1,
+            buttons: 0x1000 | 0x0200,
+            lt: 128,
+            rt: 255,
+            lx: -16384,
+            ly: 32767,
+            rx: 512,
+            ry: -512,
+        });
+        let gp_bytes = gp.encode_bytes();
+        assert_eq!(gp_bytes.len(), FastInputEvent::GAMEPAD_WIRE_LEN);
+        assert_eq!(FastInputEvent::decode(&gp_bytes).unwrap(), gp);
     }
 
     #[test]

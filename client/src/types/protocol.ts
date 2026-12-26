@@ -232,6 +232,45 @@ export type SpecialCombo =
   | "lock_screen"
   | "show_desktop";
 
+export type AndroidNavAction =
+  | "back"
+  | "home"
+  | "recents"
+  | "notifications"
+  | "quick_settings"
+  | "lock_screen"
+  | "volume_up"
+  | "volume_down";
+
+export const XINPUT_BUTTONS = {
+  DPAD_UP: 0x0001,
+  DPAD_DOWN: 0x0002,
+  DPAD_LEFT: 0x0004,
+  DPAD_RIGHT: 0x0008,
+  START: 0x0010,
+  BACK: 0x0020,
+  LEFT_THUMB: 0x0040,
+  RIGHT_THUMB: 0x0080,
+  LB: 0x0100,
+  RB: 0x0200,
+  GUIDE: 0x0400,
+  A: 0x1000,
+  B: 0x2000,
+  X: 0x4000,
+  Y: 0x8000,
+} as const;
+
+export interface GamepadStatePayload {
+  padIndex: number;
+  buttons: number;
+  lt: number;
+  rt: number;
+  lx: number;
+  ly: number;
+  rx: number;
+  ry: number;
+}
+
 export interface HostCapabilities {
   os: string;
   encoders: string[];
@@ -382,6 +421,19 @@ export type ControlMessage =
       combo: SpecialCombo;
     }
   | {
+      type: "android_action";
+      action: AndroidNavAction;
+    }
+  | ({
+      type: "gamepad_state";
+    } & GamepadStatePayload)
+  | {
+      type: "gamepad_rumble";
+      pad_index?: number;
+      large_motor: number;
+      small_motor: number;
+    }
+  | {
       type: "stats_ping";
       seq: number;
       client_ts_ms: number;
@@ -404,6 +456,7 @@ export type ControlMessage =
       permissions?: SessionPermissions;
       controller_name?: string | null;
       input_paused?: boolean;
+      gamepad_vigem_available?: boolean;
     };
 
 export interface HudStats {
@@ -428,6 +481,8 @@ export interface HudStats {
   controllerName: string;
   inputPaused: boolean;
   qualityTier?: "measuring" | "good" | "fair" | "poor";
+  hostOs?: string;
+  gamepadVigemAvailable?: boolean;
 }
 
 export interface ConnectionProfile {
@@ -478,5 +533,23 @@ export function encodeMouseWheel(dx: number, dy: number): ArrayBuffer {
   view.setUint8(0, 0x03);
   view.setInt16(1, Math.max(-32768, Math.min(32767, Math.round(dx))), true);
   view.setInt16(3, Math.max(-32768, Math.min(32767, Math.round(dy))), true);
+  return buf;
+}
+
+// 16-byte compact binary encoder for virtual Xbox 360 gamepad snapshots (`opcode = 0x04`).
+export function encodeGamepadState(gp: GamepadStatePayload): ArrayBuffer {
+  const buf = new ArrayBuffer(16);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x04);
+  view.setUint16(1, gp.buttons & 0xffff, true);
+  view.setUint8(3, Math.max(0, Math.min(255, Math.round(gp.lt))));
+  view.setUint8(4, Math.max(0, Math.min(255, Math.round(gp.rt))));
+  view.setInt16(5, Math.max(-32768, Math.min(32767, Math.round(gp.lx))), true);
+  view.setInt16(7, Math.max(-32768, Math.min(32767, Math.round(gp.ly))), true);
+  view.setInt16(9, Math.max(-32768, Math.min(32767, Math.round(gp.rx))), true);
+  view.setInt16(11, Math.max(-32768, Math.min(32767, Math.round(gp.ry))), true);
+  view.setUint8(13, Math.max(0, Math.min(3, Math.round(gp.padIndex || 0))));
+  view.setUint8(14, 0);
+  view.setUint8(15, 0);
   return buf;
 }

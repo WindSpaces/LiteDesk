@@ -1,12 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseButton } from "../types/protocol";
 import type { RemoteSessionController } from "../lib/webrtcSession";
+import {
+  listenNativeCaptureReleased,
+  listenNativeSystemKey,
+  setPcInputCapture,
+} from "../lib/desktopCapture";
 import type { TouchInputMode } from "./FloatingToolbar";
 
 interface Props {
   stream: MediaStream | null;
   session: RemoteSessionController;
   isDesktop: boolean;
+  gameModeEnabled: boolean;
   clipboardEnabled: boolean;
   canClipboard: boolean;
   canControlMouse: boolean;
@@ -20,6 +26,8 @@ interface Props {
   onZoomScaleChange: (scale: number) => void;
   onPanModeChange: (panMode: boolean) => void;
   onToggleFullscreen?: () => void;
+  onExitGameMode?: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 const MIN_SCALE = 1.0;
@@ -32,6 +40,15 @@ const JS_BUTTON_MAP: Record<number, MouseButton> = {
   3: "back",
   4: "forward",
 };
+
+function isWinKeyCode(code: string): boolean {
+  return (
+    code === "MetaLeft" ||
+    code === "MetaRight" ||
+    code === "OSLeft" ||
+    code === "OSRight"
+  );
+}
 
 /**
  * Computes exact rendered video rect inside an `object-fit: contain` <video> element
@@ -59,6 +76,7 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
   stream,
   session,
   isDesktop,
+  gameModeEnabled,
   clipboardEnabled,
   canClipboard,
   canControlMouse,
@@ -72,10 +90,16 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
   onZoomScaleChange,
   onPanModeChange,
   onToggleFullscreen,
+  onExitGameMode,
+  onNotify,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const pressedButtonsRef = useRef<Set<MouseButton>>(new Set());
+  const nativeWinHookActiveRef = useRef(false);
+  const pointerLockedRef = useRef(false);
+  const [pointerLocked, setPointerLocked] = useState(false);
+  const [cursorClipSuspended, setCursorClipSuspended] = useState(false);
 
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const scaleRef = useRef(zoomScale);
@@ -86,6 +110,150 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
   const mouseAllowed = !isViewOnly && !inputPaused && canControlMouse;
   const keyboardAllowed = !isViewOnly && !inputPaused && canControlKeyboard;
   const autoClipboardActive = isDesktop && clipboardEnabled && canClipboard;
+  const pcGameLockWanted = isDesktop && gameModeEnabled && mouseAllowed;
+
+  const requestStagePointerLock = useCallback(() => {
+    const el = stageRef.current;
+    if (!el || document.pointerLockElement === el) return;
+    try {
+      // Blur any focused toolbar button so Space/Enter never re-triggers UI chrome
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      el.focus?.({ preventScroll: true });
+      const maybePromise = (
+        el as HTMLDivElement & {
+          requestPointerLock?: (opts?: { unadjustedMovement?: boolean }) => Promise<void> | void;
+        }
+      ).requestPointerLock?.({ unadjustedMovement: true });
+      if (maybePromise && typeof maybePromise.catch === "function") {
+        maybePromise.catch(() => {
+          try {
+            el.requestPointerLock?.();
+          } catch {
+            // Ignore when browser requires direct click gesture
+          }
+        });
+      }
+    } catch {
+      try {
+        el.requestPointerLock?.();
+      } catch {
+        // Ignore
+      }
+    }
+  }, []);
+
+  const exitStagePointerLock = useCallback(() => {
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // Ignore
+      }
+    }
+  }, []);
+
+  // Track browser Pointer Lock state for PC 360° relative mouse control.
+  useEffect(() => {
+    const onPlChange = () => {
+      const locked =
+        Boolean(stageRef.current) &&
+        document.pointerLockElement === stageRef.current;
+      pointerLockedRef.current = locked;
+      setPointerLocked(locked);
+      if (locked) {
+        setCursorClipSuspended(false);
+        if (isDesktop && gameModeEnabled) {
+          void setPcInputCapture(keyboardAllowed, true);
+        }
+      }
+    };
+    document.addEventListener("pointerlockchange", onPlChange);
+    return () => {
+      document.removeEventListener("pointerlockchange", onPlChange);
+      exitStagePointerLock();
+    };
+  }, [isDesktop, gameModeEnabled, keyboardAllowed, exitStagePointerLock]);
+
+  // Sync Windows native input capture (WH_KEYBOARD_LL for Win key + ClipCursor anti-escape lock).
+  useEffect(() => {
+    if (!isDesktop) return;
+    let disposed = false;
+    const wantSysKeys = keyboardAllowed;
+    const wantCursorLock = pcGameLockWanted && !cursorClipSuspended;
+
+    void setPcInputCapture(wantSysKeys, wantCursorLock).then((ok) => {
+      if (!disposed) {
+        nativeWinHookActiveRef.current = ok && wantSysKeys;
+      }
+    });
+
+    if (pcGameLockWanted && !cursorClipSuspended) {
+      requestStagePointerLock();
+    } else {
+      exitStagePointerLock();
+    }
+
+    return () => {
+      disposed = true;
+    };
+  }, [
+    isDesktop,
+    keyboardAllowed,
+    pcGameLockWanted,
+    cursorClipSuspended,
+    requestStagePointerLock,
+    exitStagePointerLock,
+  ]);
+
+  // Reset clip suspension when toggling PC game mode on/off.
+  useEffect(() => {
+    if (!gameModeEnabled) {
+      setCursorClipSuspended(false);
+      exitStagePointerLock();
+    } else if (isDesktop) {
+      setCursorClipSuspended(false);
+    }
+  }, [gameModeEnabled, isDesktop, exitStagePointerLock]);
+
+  // Subscribe to native Windows Win-key intercepts & Ctrl+Alt cursor-release events; clean up on unmount!
+  useEffect(() => {
+    if (!isDesktop) return;
+    let unlistenKey: (() => void) | null = null;
+    let unlistenRel: (() => void) | null = null;
+
+    void listenNativeSystemKey((ev) => {
+      const target = document.activeElement;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if (!keyboardAllowed) return;
+      session.sendKey(ev.code, ev.pressed);
+    }).then((fn) => {
+      unlistenKey = fn;
+    });
+
+    void listenNativeCaptureReleased((ev) => {
+      setCursorClipSuspended(true);
+      exitStagePointerLock();
+      session.releaseAllKeys();
+      if (ev.reason === "ctrl_alt") {
+        onNotify?.("已通过 Ctrl+Alt 释放本机鼠标（点击画面可重新锁定视角）");
+      }
+    }).then((fn) => {
+      unlistenRel = fn;
+    });
+
+    return () => {
+      nativeWinHookActiveRef.current = false;
+      unlistenKey?.();
+      unlistenRel?.();
+      exitStagePointerLock();
+      void setPcInputCapture(false, false);
+    };
+  }, [isDesktop, keyboardAllowed, session, exitStagePointerLock, onNotify]);
 
   const clampPan = useCallback((x: number, y: number, s: number) => {
     const stage = stageRef.current;
@@ -151,6 +319,11 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
         return;
       }
       if (!keyboardAllowed) return;
+      // Avoid duplicate Win key when native Windows WH_KEYBOARD_LL already forwarded it exclusively.
+      if (nativeWinHookActiveRef.current && isWinKeyCode(e.code)) {
+        e.preventDefault();
+        return;
+      }
       e.preventDefault();
       if (
         !e.repeat &&
@@ -160,7 +333,7 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
       ) {
         syncLocalClipboardIfOptedIn();
       }
-      if (!e.repeat) {
+      if (!e.repeat && e.code) {
         session.sendKey(e.code, true);
       }
     };
@@ -168,8 +341,14 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
     const onKeyUp = (e: KeyboardEvent) => {
       if (isTypingInput(e.target)) return;
       if (!keyboardAllowed) return;
+      if (nativeWinHookActiveRef.current && isWinKeyCode(e.code)) {
+        e.preventDefault();
+        return;
+      }
       e.preventDefault();
-      session.sendKey(e.code, false);
+      if (e.code) {
+        session.sendKey(e.code, false);
+      }
     };
 
     const onBlur = () => {
@@ -243,6 +422,16 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!mouseAllowed) return;
+    // In PC Pointer Lock (Game Mode), send raw infinite relative mouse deltas (never hits screen edge!)
+    if (isDesktop && pointerLockedRef.current) {
+      const dx = e.movementX;
+      const dy = e.movementY;
+      if (dx !== 0 || dy !== 0) {
+        session.sendMouseMoveRel(dx, dy);
+      }
+      return;
+    }
+
     const now = performance.now();
     if (now - lastMoveSentRef.current < 8) {
       return;
@@ -255,11 +444,25 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!mouseAllowed) return;
     e.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+
+    // Clicking inside the remote screen while in PC Game Mode engages Pointer Lock + Win32 ClipCursor.
+    if (pcGameLockWanted && !pointerLockedRef.current) {
+      setCursorClipSuspended(false);
+      void setPcInputCapture(keyboardAllowed, true);
+      requestStagePointerLock();
+    }
+
     const btn = JS_BUTTON_MAP[e.button];
     if (!btn) return;
     pressedButtonsRef.current.add(btn);
-    const { xNorm, yNorm } = toNormalizedCoords(e.clientX, e.clientY);
-    session.sendMouseButton(btn, true, xNorm, yNorm);
+    if (isDesktop && pointerLockedRef.current) {
+      // Pure relative click without teleporting cursor in 3D games!
+      session.sendMouseButton(btn, true);
+    } else {
+      const { xNorm, yNorm } = toNormalizedCoords(e.clientX, e.clientY);
+      session.sendMouseButton(btn, true, xNorm, yNorm);
+    }
   };
 
   const handleMouseUp = (e: React.MouseEvent) => {
@@ -268,8 +471,12 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
     const btn = JS_BUTTON_MAP[e.button];
     if (!btn) return;
     pressedButtonsRef.current.delete(btn);
-    const { xNorm, yNorm } = toNormalizedCoords(e.clientX, e.clientY);
-    session.sendMouseButton(btn, false, xNorm, yNorm);
+    if (isDesktop && pointerLockedRef.current) {
+      session.sendMouseButton(btn, false);
+    } else {
+      const { xNorm, yNorm } = toNormalizedCoords(e.clientX, e.clientY);
+      session.sendMouseButton(btn, false, xNorm, yNorm);
+    }
   };
 
   const handleWheel = (e: React.WheelEvent) => {
@@ -441,11 +648,11 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
           touchMode === "touchpad"
         ) {
           session.sendMouseButton("left", true);
-          window.setTimeout(() => session.sendMouseButton("left", false), 30);
+          window.setTimeout(() => session.sendMouseButton("left", false), 55);
           ts.lastTapTime = Date.now();
         } else if (ts.hadMultiTouch && ts.count === 2) {
           session.sendMouseButton("right", true);
-          window.setTimeout(() => session.sendMouseButton("right", false), 30);
+          window.setTimeout(() => session.sendMouseButton("right", false), 55);
         }
       }
       ts.count = 0;
@@ -458,7 +665,10 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
     <div className="viewport-root">
       <div
         ref={stageRef}
-        className={`video-stage ${!mouseAllowed ? "view-only-cursor" : ""}`}
+        tabIndex={-1}
+        className={`video-stage ${!mouseAllowed ? "view-only-cursor" : ""} ${
+          isDesktop && pointerLocked ? "pointer-locked-cursor" : ""
+        }`}
         style={{
           transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomScale})`,
           willChange: "transform",
@@ -480,6 +690,40 @@ export const RemoteViewport: React.FC<Props> = React.memo(({
           muted={!audioEnabled}
         />
       </div>
+
+      {/* Desktop PC Game Mode subtle status / re-lock pill (hidden while locked so gameplay is 100% unobstructed) */}
+      {isDesktop && gameModeEnabled && mouseAllowed && !pointerLocked && (
+        <div
+          className="pc-game-lock-pill"
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <span>🎮 PC 游戏模式：点击画面锁定鼠标（360°视角防划出 · 按 Ctrl+Alt 释放 · Win 仅控远端）</span>
+          <button
+            type="button"
+            className="tb-btn connect-chip"
+            onClick={() => {
+              setCursorClipSuspended(false);
+              void setPcInputCapture(keyboardAllowed, true);
+              requestStagePointerLock();
+            }}
+          >
+            🔒 立即锁定
+          </button>
+          {onExitGameMode && (
+            <button
+              type="button"
+              className="tb-btn danger-chip"
+              onClick={() => {
+                exitStagePointerLock();
+                onExitGameMode();
+              }}
+            >
+              退出游戏
+            </button>
+          )}
+        </div>
+      )}
 
       {zoomScale > 1.01 && (
         <div

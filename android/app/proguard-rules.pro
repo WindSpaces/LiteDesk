@@ -19,9 +19,9 @@
 # Keep ZXing core classes
 -keep class com.google.zxing.** { *; }
 
-# Keep @JavascriptInterface methods for LiteDesk WebRTC native signaling bridge
+# Keep @JavascriptInterface methods for LiteDesk WebRTC signaling & gamepad native bridges
 -keepattributes JavascriptInterface
--keepclassmembers class com.antigravity.mobile.remote.** {
+-keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
 

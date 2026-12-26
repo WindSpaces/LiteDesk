@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -40,6 +42,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.antigravity.mobile.gamepad.GamepadInputManager
 import com.antigravity.mobile.scanner.QrScannerScreen
 import com.antigravity.mobile.ui.AppTab
 import com.antigravity.mobile.ui.MainViewModel
@@ -66,12 +69,15 @@ class MainActivity : ComponentActivity() {
         MainViewModel.Factory(applicationContext)
     }
 
+    private lateinit var gamepadManager: GamepadInputManager
     private var hasHandledAutoLaunch = false
     private var pendingInstallApkPath: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        gamepadManager = GamepadInputManager(applicationContext)
+        gamepadManager.startListening()
         hasHandledAutoLaunch = savedInstanceState?.getBoolean(KEY_HANDLED_AUTO_LAUNCH, false) ?: false
 
         val handledExplicitIntent = handleIncomingIntent(intent)
@@ -260,6 +266,7 @@ class MainActivity : ComponentActivity() {
                         RemoteDesktopScreen(
                             initialProfileJson = displayState.remoteInitialProfileJson,
                             pushedProfileJson = displayState.remotePushedProfileJson,
+                            gamepadManager = gamepadManager,
                             onProfilePushedConsumed = { viewModel.consumePushedRemoteProfile() },
                             onSetFullscreen = { viewModel.setImmersiveFullscreen(it) },
                             onToggleOrientation = { viewModel.cycleOrientation() },
@@ -443,6 +450,27 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         viewModel.releaseBrowser()
+    }
+
+    override fun onDestroy() {
+        if (::gamepadManager.isInitialized) {
+            gamepadManager.stopListening()
+        }
+        super.onDestroy()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::gamepadManager.isInitialized && gamepadManager.handleKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (::gamepadManager.isInitialized && gamepadManager.handleMotionEvent(ev)) {
+            return true
+        }
+        return super.dispatchGenericMotionEvent(ev)
     }
 
     override fun onNewIntent(intent: Intent) {

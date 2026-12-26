@@ -93,6 +93,7 @@ import {
 } from "./lib/streamQuality";
 import {
   STANDARD_CONTROL_PERMISSIONS,
+  type AndroidNavAction,
   type ClientPlatform,
   type ConnectionProfile,
   type FpsPreset,
@@ -103,6 +104,15 @@ import {
   type SpecialCombo,
   type StreamSettings,
 } from "./types/protocol";
+import {
+  loadGameModeSettings,
+  saveGameModeSettings,
+  type GameModeSettings,
+} from "./lib/gameMode";
+import {
+  UniversalGamepadManager,
+  type ConnectedGamepadInfo,
+} from "./lib/gamepadManager";
 import { ConnectScreen } from "./components/ConnectScreen";
 import { DiagnosticsModal } from "./components/DiagnosticsModal";
 import { FileTransferModal } from "./components/FileTransferModal";
@@ -110,6 +120,7 @@ import {
   FloatingToolbar,
   type TouchInputMode,
 } from "./components/FloatingToolbar";
+import { GameModeOverlay } from "./components/GameModeOverlay";
 import { RemoteViewport } from "./components/RemoteViewport";
 import { VirtualKeyBar } from "./components/VirtualKeyBar";
 
@@ -311,6 +322,14 @@ export const App: React.FC = () => {
   const [zoomScale, setZoomScale] = useState(1.0);
   const [panMode, setPanMode] = useState(false);
   const [showKeybar, setShowKeybar] = useState(false);
+  const [gameModeEnabled, setGameModeEnabled] = useState(false);
+  const [gameSettings, setGameSettings] = useState<GameModeSettings>(() =>
+    loadGameModeSettings()
+  );
+  const [connectedGamepads, setConnectedGamepads] = useState<
+    ConnectedGamepadInfo[]
+  >([]);
+  const gamepadMgrRef = useRef<UniversalGamepadManager | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [toast, setToast] = useState("");
   const [hostTabSignal, setHostTabSignal] = useState(0);
@@ -1601,6 +1620,10 @@ export const App: React.FC = () => {
         if (connectGenRef.current !== myGen) return;
         setHostName(name);
       },
+      onGamepadRumble: (padIndex, largeMotor, smallMotor) => {
+        if (connectGenRef.current !== myGen) return;
+        gamepadMgrRef.current?.triggerRumble(padIndex, largeMotor, smallMotor);
+      },
       onTransientState: (msg) => {
         if (connectGenRef.current !== myGen) return;
         if (msg) {
@@ -1889,6 +1912,90 @@ export const App: React.FC = () => {
     );
   };
 
+  const handleUpdateGameSettings = (next: GameModeSettings) => {
+    setGameSettings(next);
+    saveGameModeSettings(next);
+  };
+
+  const handleToggleGameMode = () => {
+    setGameModeEnabled((prev) => {
+      const next = !prev;
+      sessionRef.current?.releaseAllKeys();
+      sessionRef.current?.sendMouseButton("left", false);
+      sessionRef.current?.sendMouseButton("right", false);
+      if (next) {
+        setShowKeybar(false);
+        setZoomScale(1.0);
+        setPanMode(false);
+        if (platform !== "android") {
+          showToast(
+            "🎮 已进入 PC 游戏模式：点击画面锁定鼠标防划出（360°视角），按 Ctrl+Alt 释放鼠标",
+            3600
+          );
+        } else {
+          showToast("🎮 已进入游戏模式（WASD 摇杆 + 技能按键 + 物理手柄）");
+        }
+      } else {
+        showToast(
+          platform !== "android"
+            ? "已退出 PC 游戏模式，恢复本机鼠标自由移动"
+            : "已退出游戏模式，恢复常规触控操作"
+        );
+      }
+      return next;
+    });
+  };
+
+  // Universal physical gamepad lifecycle (Xbox / PS / Switch / OTG / Bluetooth)
+  useEffect(() => {
+    if (!inRemoteView || !sessionRef.current) {
+      gamepadMgrRef.current?.stop();
+      gamepadMgrRef.current = null;
+      return;
+    }
+    const mgr = new UniversalGamepadManager(
+      {
+        sendGamepadState: (gp, reliable) =>
+          sessionRef.current?.sendGamepadState(gp, reliable),
+        sendKey: (code, pressed) => sessionRef.current?.sendKey(code, pressed),
+        sendMouseButton: (btn, pressed) =>
+          sessionRef.current?.sendMouseButton(btn, pressed),
+        sendMouseMoveRel: (dx, dy) =>
+          sessionRef.current?.sendMouseMoveRel(dx, dy),
+      },
+      (pads) => {
+        setConnectedGamepads(pads);
+      }
+    );
+    gamepadMgrRef.current = mgr;
+    mgr.start();
+    return () => {
+      mgr.stop();
+      gamepadMgrRef.current = null;
+    };
+  }, [inRemoteView]);
+
+  useEffect(() => {
+    const canGamepad =
+      inRemoteView &&
+      !hud.inputPaused &&
+      hud.role === "controller" &&
+      hud.permissions.mouse &&
+      hud.permissions.keyboard &&
+      !hud.remoteMouseDisabled &&
+      !hud.remoteKeyboardDisabled &&
+      (hud.hostOs || "windows").toLowerCase() !== "android";
+    gamepadMgrRef.current?.configure({
+      enabled: canGamepad,
+      outputMode: gameSettings.gamepadOutputMode,
+      hostHasVigem: Boolean(hud.gamepadVigemAvailable),
+      deadzone: gameSettings.gamepadDeadzone,
+      lookSensitivity: gameSettings.gamepadLookSensitivity,
+      autoSprint: gameSettings.autoSprintOuterRing,
+      rumbleEnabled: gameSettings.gamepadRumbleEnabled,
+    });
+  }, [inRemoteView, hud, gameSettings]);
+
   const handleToggleFullscreen = async () => {
     const next = !fullscreen;
     setFullscreen(next);
@@ -2054,6 +2161,7 @@ export const App: React.FC = () => {
         stream={remoteStream}
         session={session}
         isDesktop={isDesktop}
+        gameModeEnabled={gameModeEnabled}
         clipboardEnabled={clipboardEnabled}
         canClipboard={hud.permissions.clipboard}
         canControlMouse={canControlMouse}
@@ -2067,6 +2175,8 @@ export const App: React.FC = () => {
         onZoomScaleChange={setZoomScale}
         onPanModeChange={setPanMode}
         onToggleFullscreen={() => void handleToggleFullscreen()}
+        onExitGameMode={() => setGameModeEnabled(false)}
+        onNotify={(msg) => showToast(msg, 2800)}
       />
 
       {recovery.status !== "none" && (
@@ -2179,6 +2289,12 @@ export const App: React.FC = () => {
         }}
         onTogglePanMode={() => setPanMode((p) => !p)}
         onToggleKeybar={() => setShowKeybar((k) => !k)}
+        gameModeEnabled={gameModeEnabled}
+        connectedGamepadCount={connectedGamepads.length}
+        onToggleGameMode={handleToggleGameMode}
+        onAndroidAction={(act: AndroidNavAction) => {
+          session.sendAndroidAction(act);
+        }}
         onToggleFullscreen={() => void handleToggleFullscreen()}
         onToggleOrientation={
           isAndroidHostEnv() ? () => toggleAndroidOrientation() : undefined
@@ -2208,7 +2324,74 @@ export const App: React.FC = () => {
         onDisconnect={() => void handleDisconnect()}
       />
 
-      {showKeybar && !isViewOnly && !hud.inputPaused && canControlKeyboard && (
+      {/* Mobile virtual touch joystick/buttons overlay (Desktop PC uses native Pointer Lock + ClipCursor in RemoteViewport!) */}
+      {!isDesktop &&
+        gameModeEnabled &&
+        !isViewOnly &&
+        !hud.inputPaused &&
+        (hud.hostOs || "windows").toLowerCase() !== "android" && (
+          <GameModeOverlay
+            session={session}
+            enabled={gameModeEnabled}
+            canControlMouse={canControlMouse}
+            canControlKeyboard={canControlKeyboard}
+            hostHasVigem={Boolean(hud.gamepadVigemAvailable)}
+            settings={gameSettings}
+            connectedGamepads={connectedGamepads}
+            onChangeSettings={handleUpdateGameSettings}
+            onExitGameMode={() => setGameModeEnabled(false)}
+            onNotify={(msg) => showToast(msg, 2200)}
+          />
+        )}
+
+      {(hud.hostOs || "").toLowerCase() === "android" &&
+        !isViewOnly &&
+        !hud.inputPaused &&
+        canControlMouse && (
+          <div
+            className="android-nav-dock"
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="tb-btn"
+              onClick={() => session.sendAndroidAction("back")}
+            >
+              ◀ 返回
+            </button>
+            <button
+              type="button"
+              className="tb-btn"
+              onClick={() => session.sendAndroidAction("home")}
+            >
+              ● 主页
+            </button>
+            <button
+              type="button"
+              className="tb-btn"
+              onClick={() => session.sendAndroidAction("recents")}
+            >
+              ▢ 多任务
+            </button>
+            <button
+              type="button"
+              className="tb-btn"
+              onClick={() => session.sendAndroidAction("notifications")}
+            >
+              🔔 通知
+            </button>
+            <button
+              type="button"
+              className="tb-btn"
+              onClick={() => session.sendAndroidAction("lock_screen")}
+            >
+              🔒 锁屏
+            </button>
+          </div>
+        )}
+
+      {showKeybar && !gameModeEnabled && !isViewOnly && !hud.inputPaused && canControlKeyboard && (
         <VirtualKeyBar
           onKey={(code, pressed) => session.sendKey(code, pressed)}
           onText={(text) => session.sendText(text)}

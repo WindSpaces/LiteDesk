@@ -1,8 +1,9 @@
+use crate::gamepad::{RumbleEvent, VirtualGamepadHub};
 use litedesk_protocol::{
     ControlMessage, FastInputEvent, MouseButton, SessionPermissions, SessionRole, SpecialCombo,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -91,6 +92,7 @@ pub struct InputInjector {
     multi_controller_collab: Arc<AtomicBool>,
     resume_window_secs: Arc<AtomicU64>,
     input_paused: Arc<AtomicBool>,
+    gamepad: VirtualGamepadHub,
 }
 
 impl InputInjector {
@@ -107,6 +109,7 @@ impl InputInjector {
             .name("litedesk-input".to_string())
             .spawn(move || input_worker_loop(rx))
             .expect("failed spawning input thread");
+        let gamepad = VirtualGamepadHub::new();
         Self {
             tx,
             mouse_disabled: Arc::new(AtomicBool::new(initial_mouse_disabled)),
@@ -117,7 +120,20 @@ impl InputInjector {
             multi_controller_collab: Arc::new(AtomicBool::new(initial_multi_controller_collab)),
             resume_window_secs: Arc::new(AtomicU64::new(DEFAULT_RESUME_WINDOW_SECS)),
             input_paused: Arc::new(AtomicBool::new(false)),
+            gamepad,
         }
+    }
+
+    pub fn is_gamepad_vigem_available(&self) -> bool {
+        self.gamepad.is_available()
+    }
+
+    pub fn subscribe_gamepad_rumble(&self) -> tokio::sync::broadcast::Receiver<RumbleEvent> {
+        self.gamepad.subscribe_rumble()
+    }
+
+    pub fn unplug_all_gamepads(&self) {
+        self.gamepad.unplug_all();
     }
 
     pub fn is_mouse_disabled(&self) -> bool {
@@ -294,16 +310,36 @@ impl InputInjector {
         }
     }
 
+    pub fn can_inject_gamepad(
+        &self,
+        role: SessionRole,
+        perms: &SessionPermissions,
+        secure_desktop: bool,
+    ) -> bool {
+        self.can_inject_mouse(role, perms, secure_desktop)
+            && self.can_inject_keyboard(role, perms, secure_desktop)
+    }
+
     pub fn send_fast_authorized(
         &self,
         ev: FastInputEvent,
         role: SessionRole,
         perms: &SessionPermissions,
     ) {
-        if !self.can_inject_mouse(role, perms, crate::desktop::is_secure_desktop()) {
-            return;
+        let secure = crate::desktop::is_secure_desktop();
+        match ev {
+            FastInputEvent::GamepadState(gp) => {
+                if self.can_inject_gamepad(role, perms, secure) {
+                    self.gamepad.update(gp);
+                }
+            }
+            other => {
+                if !self.can_inject_mouse(role, perms, secure) {
+                    return;
+                }
+                let _ = self.tx.send(InputCommand::Fast(other));
+            }
         }
-        let _ = self.tx.send(InputCommand::Fast(ev));
     }
 
     pub fn handle_control_authorized(
@@ -345,6 +381,11 @@ impl InputInjector {
                 }
                 let _ = self.tx.send(InputCommand::Text(text.clone()));
             }
+            ControlMessage::GamepadState(gp) => {
+                if self.can_inject_gamepad(role, perms, secure) {
+                    self.gamepad.update(*gp);
+                }
+            }
             ControlMessage::TriggerSpecialCombo { combo } => {
                 if !self.can_inject_special(role, perms, *combo, secure) {
                     return;
@@ -352,6 +393,7 @@ impl InputInjector {
                 let _ = self.tx.send(InputCommand::Special(*combo));
             }
             ControlMessage::ReleaseAllKeys => {
+                self.gamepad.neutral_all();
                 let _ = self.tx.send(InputCommand::ReleaseAll);
             }
             _ => {}
@@ -359,6 +401,7 @@ impl InputInjector {
     }
 
     pub fn release_all(&self) {
+        self.gamepad.neutral_all();
         let _ = self.tx.send(InputCommand::ReleaseAll);
     }
 }
@@ -378,7 +421,22 @@ fn input_worker_loop(rx: mpsc::Receiver<InputCommand>) {
         MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY,
     };
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum PendingRelease {
+        Key(u16, bool),
+        Mouse {
+            button: MouseButton,
+            x_norm: Option<u16>,
+            y_norm: Option<u16>,
+        },
+    }
+
+    const MIN_GAME_DWELL: Duration = Duration::from_millis(28);
+
     let mut held_keys: HashSet<(u16, bool)> = HashSet::new();
+    let mut held_key_times: HashMap<(u16, bool), Instant> = HashMap::new();
+    let mut held_mouse_times: HashMap<MouseButton, Instant> = HashMap::new();
+    let mut pending_releases: Vec<(Instant, PendingRelease)> = Vec::new();
     let mut last_desk_check = Instant::now() - Duration::from_secs(5);
 
     let send_inputs = |inputs: &[INPUT]| {
@@ -407,6 +465,21 @@ fn input_worker_loop(rx: mpsc::Receiver<InputCommand>) {
         }
     };
 
+    let mouse_btn_flags = |button: MouseButton, pressed: bool| {
+        match (button, pressed) {
+            (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+            (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
+            (MouseButton::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+            (MouseButton::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
+            (MouseButton::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+            (MouseButton::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+            (MouseButton::Back, true) => (MOUSEEVENTF_XDOWN, 1),
+            (MouseButton::Back, false) => (MOUSEEVENTF_XUP, 1),
+            (MouseButton::Forward, true) => (MOUSEEVENTF_XDOWN, 2),
+            (MouseButton::Forward, false) => (MOUSEEVENTF_XUP, 2),
+        }
+    };
+
     let make_scan_key = |scan: u16, extended: bool, pressed: bool| -> INPUT {
         let mut flags = KEYEVENTF_SCANCODE;
         if extended {
@@ -429,7 +502,60 @@ fn input_worker_loop(rx: mpsc::Receiver<InputCommand>) {
         }
     };
 
-    while let Ok(cmd) = rx.recv() {
+    let exec_mouse_button = |button: MouseButton, pressed: bool, x_norm: Option<u16>, y_norm: Option<u16>| {
+        let mut batch = Vec::with_capacity(2);
+        if let (Some(x), Some(y)) = (x_norm, y_norm) {
+            batch.push(make_mouse(
+                x as i32,
+                y as i32,
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+            ));
+        }
+        let (flags, data) = mouse_btn_flags(button, pressed);
+        batch.push(make_mouse(0, 0, data, flags));
+        send_inputs(&batch);
+    };
+
+    loop {
+        // Flush any due deferred key/mouse releases (non-blocking game dwell protection).
+        if !pending_releases.is_empty() {
+            let now = Instant::now();
+            let mut idx = 0;
+            while idx < pending_releases.len() {
+                if pending_releases[idx].0 <= now {
+                    let (_, rel) = pending_releases.remove(idx);
+                    match rel {
+                        PendingRelease::Key(scan, ext) => {
+                            held_keys.remove(&(scan, ext));
+                            held_key_times.remove(&(scan, ext));
+                            send_inputs(&[make_scan_key(scan, ext, false)]);
+                        }
+                        PendingRelease::Mouse { button, x_norm, y_norm } => {
+                            held_mouse_times.remove(&button);
+                            exec_mouse_button(button, false, x_norm, y_norm);
+                        }
+                    }
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+
+        let cmd = if let Some(next_at) = pending_releases.iter().map(|(t, _)| *t).min() {
+            let wait = next_at.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(c) => c,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(c) => c,
+                Err(_) => break,
+            }
+        };
+
         // Periodically keep the input thread synced to the active desktop (Default / Winlogon UAC).
         if last_desk_check.elapsed() >= Duration::from_millis(200) {
             let _ = crate::desktop::win::sync_thread_to_input_desktop();
@@ -461,6 +587,7 @@ fn input_worker_loop(rx: mpsc::Receiver<InputCommand>) {
                     }
                     send_inputs(&batch);
                 }
+                FastInputEvent::GamepadState(_) => {}
             },
 
             InputCommand::MouseButton {
@@ -469,39 +596,68 @@ fn input_worker_loop(rx: mpsc::Receiver<InputCommand>) {
                 x_norm,
                 y_norm,
             } => {
-                let mut batch = Vec::with_capacity(2);
-                if let (Some(x), Some(y)) = (x_norm, y_norm) {
-                    batch.push(make_mouse(
-                        x as i32,
-                        y as i32,
-                        0,
-                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-                    ));
+                let now = Instant::now();
+                if pressed {
+                    // Flush any pending deferred release for the same button before re-pressing.
+                    if let Some(pos) = pending_releases.iter().position(|(_, r)| {
+                        matches!(r, PendingRelease::Mouse { button: b, .. } if *b == button)
+                    }) {
+                        pending_releases.remove(pos);
+                        exec_mouse_button(button, false, None, None);
+                    }
+                    held_mouse_times.insert(button, now);
+                    exec_mouse_button(button, true, x_norm, y_norm);
+                } else {
+                    if let Some(&down_at) = held_mouse_times.get(&button) {
+                        let due = down_at + MIN_GAME_DWELL;
+                        if now < due {
+                            pending_releases.retain(|(_, r)| {
+                                !matches!(r, PendingRelease::Mouse { button: b, .. } if *b == button)
+                            });
+                            pending_releases.push((
+                                due,
+                                PendingRelease::Mouse {
+                                    button,
+                                    x_norm,
+                                    y_norm,
+                                },
+                            ));
+                            continue;
+                        }
+                    }
+                    held_mouse_times.remove(&button);
+                    exec_mouse_button(button, false, x_norm, y_norm);
                 }
-                let (flags, data) = match (button, pressed) {
-                    (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
-                    (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
-                    (MouseButton::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
-                    (MouseButton::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
-                    (MouseButton::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
-                    (MouseButton::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
-                    (MouseButton::Back, true) => (MOUSEEVENTF_XDOWN, 1),
-                    (MouseButton::Back, false) => (MOUSEEVENTF_XUP, 1),
-                    (MouseButton::Forward, true) => (MOUSEEVENTF_XDOWN, 2),
-                    (MouseButton::Forward, false) => (MOUSEEVENTF_XUP, 2),
-                };
-                batch.push(make_mouse(0, 0, data, flags));
-                send_inputs(&batch);
             }
 
             InputCommand::Key { code, pressed } => {
                 if let Some((scan, ext)) = map_w3c_code_to_scancode(&code) {
+                    let now = Instant::now();
                     if pressed {
+                        if let Some(pos) = pending_releases
+                            .iter()
+                            .position(|(_, r)| *r == PendingRelease::Key(scan, ext))
+                        {
+                            pending_releases.remove(pos);
+                            send_inputs(&[make_scan_key(scan, ext, false)]);
+                        }
                         held_keys.insert((scan, ext));
+                        held_key_times.insert((scan, ext), now);
+                        send_inputs(&[make_scan_key(scan, ext, true)]);
                     } else {
+                        if let Some(&down_at) = held_key_times.get(&(scan, ext)) {
+                            let due = down_at + MIN_GAME_DWELL;
+                            if now < due {
+                                pending_releases
+                                    .retain(|(_, r)| *r != PendingRelease::Key(scan, ext));
+                                pending_releases.push((due, PendingRelease::Key(scan, ext)));
+                                continue;
+                            }
+                        }
                         held_keys.remove(&(scan, ext));
+                        held_key_times.remove(&(scan, ext));
+                        send_inputs(&[make_scan_key(scan, ext, false)]);
                     }
-                    send_inputs(&[make_scan_key(scan, ext, pressed)]);
                 } else {
                     debug!(code = %code, "Unmapped keyboard code");
                 }
@@ -580,12 +736,20 @@ fn input_worker_loop(rx: mpsc::Receiver<InputCommand>) {
             },
 
             InputCommand::ReleaseAll => {
+                pending_releases.clear();
+                held_key_times.clear();
                 if !held_keys.is_empty() {
                     let batch: Vec<INPUT> = held_keys
                         .drain()
                         .map(|(scan, ext)| make_scan_key(scan, ext, false))
                         .collect();
                     send_inputs(&batch);
+                }
+                if !held_mouse_times.is_empty() {
+                    let buttons: Vec<MouseButton> = held_mouse_times.drain().map(|(b, _)| b).collect();
+                    for btn in buttons {
+                        exec_mouse_button(btn, false, None, None);
+                    }
                 }
             }
         }
@@ -726,6 +890,7 @@ mod tests {
             multi_controller_collab: Arc::new(AtomicBool::new(false)),
             resume_window_secs: Arc::new(AtomicU64::new(DEFAULT_RESUME_WINDOW_SECS)),
             input_paused: Arc::new(AtomicBool::new(false)),
+            gamepad: VirtualGamepadHub::disabled_for_test(),
         }
     }
 

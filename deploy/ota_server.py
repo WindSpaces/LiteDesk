@@ -24,10 +24,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-SERVER_VERSION = "3.0.0"
+SERVER_VERSION = "3.1.0"
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 ANDROID_DIR = DATA_DIR / "android"
+LITEDESK_MOBILE_DIR = DATA_DIR / "litedesk-mobile"
 PC_DIR = DATA_DIR / "pc"
 CONFIG_PATH = BASE_DIR / "config.json"
 REMOTE_DESKTOP_PATH = DATA_DIR / "remote-desktop.json"
@@ -285,6 +286,42 @@ class CloudOtaHandler(BaseHTTPRequestHandler):
             self._stream_file(exe_path, meta["fileName"], "application/octet-stream", "X-File-SHA256", meta["sha256"])
             return
 
+        # Standalone LiteDeskMobile Android OTA (scoped to litedeskServerToken or adminToken)
+        if path == "/api/litedesk-mobile/latest":
+            if not self._check_pc_ota_auth(query):
+                self._send_json({"error": "更新令牌无效或缺失"}, status=401)
+                return
+            meta, _ = read_release_info(
+                LITEDESK_MOBILE_DIR,
+                ".apk",
+                r"^LiteDeskMobile-v(\d+)\.(\d+)\.(\d+)-release\.apk$",
+                "/api/litedesk-mobile/download",
+            )
+            self._send_json(meta)
+            return
+
+        if path == "/api/litedesk-mobile/download":
+            if not self._check_pc_ota_auth(query):
+                self._send_json({"error": "更新令牌无效或缺失"}, status=401)
+                return
+            meta, apk_path = read_release_info(
+                LITEDESK_MOBILE_DIR,
+                ".apk",
+                r"^LiteDeskMobile-v(\d+)\.(\d+)\.(\d+)-release\.apk$",
+                "/api/litedesk-mobile/download",
+            )
+            if not meta.get("available") or apk_path is None:
+                self._send_json({"error": "云端尚未发布可用的 LiteDeskMobile APK 安装包"}, status=404)
+                return
+            self._stream_file(
+                apk_path,
+                meta["fileName"],
+                "application/vnd.android.package-archive",
+                "X-APK-SHA256",
+                meta["sha256"],
+            )
+            return
+
         # All remaining endpoints require adminToken
         if not self._check_admin_auth(query):
             self._send_json({"error": "认证令牌无效或缺失"}, status=401)
@@ -400,10 +437,13 @@ class CloudOtaHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True})
             return
 
-        if path in ("/api/admin/publish/android", "/api/admin/publish/pc"):
-            is_android = path.endswith("/android")
-            release_dir = ANDROID_DIR if is_android else PC_DIR
-            ext = ".apk" if is_android else ".exe"
+        if path in ("/api/admin/publish/android", "/api/admin/publish/litedesk-mobile", "/api/admin/publish/pc"):
+            if path.endswith("/litedesk-mobile"):
+                release_dir, ext = LITEDESK_MOBILE_DIR, ".apk"
+            elif path.endswith("/android"):
+                release_dir, ext = ANDROID_DIR, ".apk"
+            else:
+                release_dir, ext = PC_DIR, ".exe"
             self._handle_publish_upload(release_dir, ext)
             return
 
@@ -489,6 +529,7 @@ class CloudOtaHandler(BaseHTTPRequestHandler):
 def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     ANDROID_DIR.mkdir(parents=True, exist_ok=True)
+    LITEDESK_MOBILE_DIR.mkdir(parents=True, exist_ok=True)
     PC_DIR.mkdir(parents=True, exist_ok=True)
     port = int(os.environ.get("OTA_PORT") or "8765")
     srv = ThreadingHTTPServer(("0.0.0.0", port), CloudOtaHandler)

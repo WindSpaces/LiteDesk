@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type {
+  AndroidNavAction,
   ClientPlatform,
   FpsPreset,
   HudStats,
@@ -41,6 +42,10 @@ interface Props {
   onToggleZoom: () => void;
   onTogglePanMode: () => void;
   onToggleKeybar: () => void;
+  gameModeEnabled?: boolean;
+  connectedGamepadCount?: number;
+  onToggleGameMode?: () => void;
+  onAndroidAction?: (action: AndroidNavAction) => void;
   onToggleFullscreen: () => void;
   onToggleOrientation?: () => void;
   onSpecialCombo: (combo: SpecialCombo) => void;
@@ -50,9 +55,9 @@ interface Props {
 }
 
 const MOBILE_PAGES = [
-  { id: "input", icon: "👆", label: "输入" },
-  { id: "display", icon: "🎬", label: "画面" },
-  { id: "transfer", icon: "📁", label: "文件/剪贴" },
+  { id: "input", icon: "👆", label: "操控" },
+  { id: "display", icon: "🎬", label: "画质" },
+  { id: "transfer", icon: "📁", label: "文件" },
   { id: "system", icon: "⚙️", label: "系统" },
 ] as const;
 
@@ -88,6 +93,10 @@ export const FloatingToolbar: React.FC<Props> = ({
   onToggleZoom,
   onTogglePanMode,
   onToggleKeybar,
+  gameModeEnabled = false,
+  connectedGamepadCount = 0,
+  onToggleGameMode,
+  onAndroidAction,
   onToggleFullscreen,
   onToggleOrientation,
   onSpecialCombo,
@@ -98,10 +107,10 @@ export const FloatingToolbar: React.FC<Props> = ({
   const [expanded, setExpanded] = useState(false);
   const [showGestureGuide, setShowGestureGuide] = useState(false);
   const [mobilePageIdx, setMobilePageIdx] = useState(0);
-  const pagerRef = useRef<HTMLDivElement>(null);
-  const scrollRafRef = useRef<number | null>(null);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const isMobile = platform === "android";
+  const isAndroidTarget = (hud.hostOs || "").toLowerCase() === "android";
   const zoomed = zoomScale > 1.01;
   const isViewer = hud.role === "viewer";
 
@@ -118,47 +127,31 @@ export const FloatingToolbar: React.FC<Props> = ({
     }
   }, [isMobile, touchMode]);
 
-  useEffect(() => {
-    return () => {
-      if (scrollRafRef.current !== null) {
-        window.cancelAnimationFrame(scrollRafRef.current);
-      }
-    };
-  }, []);
-
-  // When opening mobile drawer, ensure scroll position aligns with current page index.
-  useEffect(() => {
-    if (!expanded || !isMobile || !pagerRef.current) return;
-    const el = pagerRef.current;
-    const targetLeft = mobilePageIdx * el.clientWidth;
-    if (Math.abs(el.scrollLeft - targetLeft) > 4) {
-      el.scrollTo({ left: targetLeft, behavior: "auto" });
-    }
-  }, [expanded, isMobile]);
-
   const scrollToMobilePage = (idx: number) => {
     const clamped = Math.max(0, Math.min(MOBILE_PAGES.length - 1, idx));
     setMobilePageIdx(clamped);
-    const el = pagerRef.current;
-    if (el) {
-      el.scrollTo({
-        left: clamped * el.clientWidth,
-        behavior: "smooth",
-      });
-    }
   };
 
-  const handlePagerScroll = () => {
-    if (scrollRafRef.current !== null) return;
-    scrollRafRef.current = window.requestAnimationFrame(() => {
-      scrollRafRef.current = null;
-      const el = pagerRef.current;
-      if (!el || el.clientWidth <= 0) return;
-      const idx = Math.round(el.scrollLeft / el.clientWidth);
-      if (idx >= 0 && idx < MOBILE_PAGES.length && idx !== mobilePageIdx) {
-        setMobilePageIdx(idx);
-      }
-    });
+  const handleMobileTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    swipeStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  };
+
+  const handleMobileTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - start.x;
+    const dy = e.changedTouches[0].clientY - start.y;
+    if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+      scrollToMobilePage(mobilePageIdx + (dx < 0 ? 1 : -1));
+    }
   };
 
   const dismissGestureGuide = () => {
@@ -204,82 +197,97 @@ export const FloatingToolbar: React.FC<Props> = ({
       onPointerDown={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
     >
-      {/* ==================== MOB-01 & INFO-01：精简常态顶栏（360px 宽度不挤掉断开） ==================== */}
-      <div className="hud-top-row">
-        <div
-          className="hud-pill"
-          role="button"
-          tabIndex={0}
+      {/* ==================== 统一单条顶部悬浮操控栏（整洁对齐、不换行、一键进游戏模式） ==================== */}
+      <div className="hud-top-row unified-hud-bar">
+        <button
+          type="button"
+          className="hud-status-seg"
           onClick={() => setExpanded((v) => !v)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              setExpanded((v) => !v);
-            }
-          }}
+          title={hostName || "远端设备"}
         >
           <span
             className="hud-quality-dot"
             style={{ background: tierMeta.color }}
           />
-          <span
-            className="hud-quality-text"
-            style={{ color: tierMeta.color }}
-          >
-            {tierMeta.shortLabel}
-          </span>
           <strong className="hud-host-name">{hostName || "电脑"}</strong>
-
           {!isMobile && (
-            <>
-              <span className="hud-metric-subtle">{hud.rttMs}ms</span>
-              <span className="hud-metric-subtle">{Math.round(hud.fps)}fps</span>
-            </>
+            <span className="hud-metric-subtle">
+              {hud.rttMs}ms · {Math.round(hud.fps)}fps
+            </span>
           )}
-
           {priorityAlert && (
             <span className={priorityAlert.cls}>{priorityAlert.text}</span>
           )}
-
           {!isMobile && hud.activeClients > 1 && (
-            <span
-              className="hud-multi-tag"
-              title={
-                hud.controllerName
-                  ? `当前 ${hud.activeClients} 台设备在线，控制者：${hud.controllerName}`
-                  : `当前 ${hud.activeClients} 台设备在线`
-              }
-            >
-              👥 {hud.activeClients}台
-            </span>
+            <span className="hud-multi-tag">👥 {hud.activeClients}</span>
           )}
-
+          {connectedGamepadCount > 0 && (
+            <span className="hud-clip-tag">🎮</span>
+          )}
+          {isAndroidTarget && (
+            <span className="hud-multi-tag">📱 手机</span>
+          )}
           {zoomed && (
-            <span style={{ color: "#38bdf8", fontWeight: 600 }}>
-              {zoomScale.toFixed(1)}x
-            </span>
+            <span className="hud-zoom-tag">{zoomScale.toFixed(1)}x</span>
           )}
+        </button>
 
-          <span className="hud-expand-cue">{expanded ? "▲" : "▼ 工具"}</span>
-        </div>
+        <span className="hud-divider" aria-hidden="true" />
+
+        {!isViewer && !isAndroidTarget && onToggleGameMode && (
+          <button
+            type="button"
+            className={`hud-bar-btn hud-game-btn ${gameModeEnabled ? "active" : ""}`}
+            title={
+              isMobile
+                ? "开启/关闭手机游戏虚拟摇杆与手柄模式"
+                : "开启/关闭 PC 游戏模式（隐藏并锁定本机鼠标防划出，360°视角，按 Ctrl+Alt 释放）"
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as HTMLButtonElement).blur();
+              setExpanded(false);
+              onToggleGameMode();
+            }}
+          >
+            {isMobile
+              ? gameModeEnabled
+                ? "🎮 游戏中"
+                : "🎮 游戏"
+              : gameModeEnabled
+                ? "🔒 锁鼠中"
+                : "🎮 游戏"}
+          </button>
+        )}
 
         {isViewer && (
           <button
             type="button"
-            className="hud-quick-control"
+            className="hud-bar-btn hud-control-btn"
             onClick={(e) => {
               e.stopPropagation();
               onRequestControl();
             }}
           >
-            ✋ {isMobile ? "控权" : "申请控制权"}
+            ✋ {isMobile ? "控权" : "申请控制"}
           </button>
         )}
+
+        <button
+          type="button"
+          className={`hud-bar-btn hud-tools-btn ${expanded ? "active" : ""}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpanded((v) => !v);
+          }}
+        >
+          {expanded ? "▲ 收起" : "⚙ 工具"}
+        </button>
 
         {!isMobile && (
           <button
             type="button"
-            className="hud-quick-reconnect"
+            className="hud-bar-btn"
             onClick={(e) => {
               e.stopPropagation();
               onReconnect();
@@ -291,7 +299,7 @@ export const FloatingToolbar: React.FC<Props> = ({
 
         <button
           type="button"
-          className="hud-quick-disconnect"
+          className="hud-bar-btn hud-disconnect-btn"
           onClick={(e) => {
             e.stopPropagation();
             onDisconnect();
@@ -377,253 +385,303 @@ export const FloatingToolbar: React.FC<Props> = ({
             ))}
           </div>
 
-          {/* 面板内容区（每页支持上下滚动；左右滑动仅作为可选增强，不再依赖翻页按钮或圆点） */}
+          {/* 面板内容区（严格单列上下滚动 + 轻触左右滑动切页，彻底杜绝横屏左右错位与按钮裁切） */}
           <div
-            ref={pagerRef}
-            className="tb-pager-track"
-            onScroll={handlePagerScroll}
+            className="tb-mobile-body"
+            onTouchStart={handleMobileTouchStart}
+            onTouchEnd={handleMobileTouchEnd}
           >
-            {/* 第 1 页：输入控制 */}
-            <div className="tb-pager-slide">
-              <div className="tb-slide-row-full">
-                <div
-                  className="tb-segmented touch-mode-seg full-width"
-                  role="radiogroup"
-                  aria-label="触控模式"
-                >
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={touchMode === "touchpad"}
-                    className={`tb-seg-btn ${touchMode === "touchpad" ? "active" : ""}`}
-                    onClick={() => onSelectTouchMode("touchpad")}
+            {mobilePageIdx === 0 && (
+              <div className="tb-mobile-page">
+                <div className="tb-slide-row-full">
+                  <div
+                    className="tb-segmented touch-mode-seg full-width"
+                    role="radiogroup"
+                    aria-label="触控模式"
                   >
-                    🖱️ 触控板
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={touchMode === "direct"}
-                    className={`tb-seg-btn ${touchMode === "direct" ? "active" : ""}`}
-                    onClick={() => onSelectTouchMode("direct")}
-                  >
-                    👆 直触屏
-                  </button>
-                </div>
-              </div>
-
-              <div className="tb-mobile-grid">
-                {!isViewer && (
-                  <button
-                    type="button"
-                    className={`tb-btn ${showKeybar ? "active" : ""}`}
-                    onClick={onToggleKeybar}
-                  >
-                    ⌨️ {showKeybar ? "隐藏键盘栏" : "显示键盘栏"}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={`tb-btn ${zoomed ? "active" : ""}`}
-                  onClick={onToggleZoom}
-                >
-                  {zoomed ? `🔍 还原 (${zoomScale.toFixed(1)}x)` : "🔍 放大 2x"}
-                </button>
-                {zoomed && (
-                  <button
-                    type="button"
-                    className={`tb-btn ${panMode ? "active" : ""}`}
-                    onClick={onTogglePanMode}
-                  >
-                    {panMode ? "🖐 拖屏中" : "🖐 单指拖屏"}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="tb-btn"
-                  onClick={() => {
-                    setExpanded(false);
-                    setShowGestureGuide(true);
-                  }}
-                >
-                  ？手势说明
-                </button>
-              </div>
-            </div>
-
-            {/* 第 2 页：画面与声音 */}
-            <div className="tb-pager-slide">
-              <div className="tb-slide-control-row">
-                <span className="tb-stream-label">画质</span>
-                <div className="tb-segmented flex-1">
-                  {QUALITY_PRESETS.map((q) => (
                     <button
-                      key={q.id}
                       type="button"
-                      className={`tb-seg-btn ${
-                        streamSettings.qualityPreset === q.id ? "active" : ""
-                      }`}
-                      onClick={() => onChangeQualityPreset(q.id)}
+                      role="radio"
+                      aria-checked={touchMode === "touchpad"}
+                      className={`tb-seg-btn ${touchMode === "touchpad" ? "active" : ""}`}
+                      onClick={() => onSelectTouchMode("touchpad")}
                     >
-                      {q.label}
+                      🖱️ 触控板
                     </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="tb-slide-control-row">
-                <span className="tb-stream-label">帧率</span>
-                <div className="tb-segmented flex-1">
-                  {FPS_PRESETS.map((fps) => (
                     <button
-                      key={fps}
                       type="button"
-                      className={`tb-seg-btn ${
-                        streamSettings.targetFps === fps ? "active" : ""
-                      }`}
-                      onClick={() => onChangeTargetFps(fps)}
+                      role="radio"
+                      aria-checked={touchMode === "direct"}
+                      className={`tb-seg-btn ${touchMode === "direct" ? "active" : ""}`}
+                      onClick={() => onSelectTouchMode("direct")}
                     >
-                      {fps}帧
+                      👆 直触屏
                     </button>
-                  ))}
+                  </div>
+                </div>
+
+                <div className="tb-mobile-grid">
+                  {!isViewer && onToggleGameMode && !isAndroidTarget && (
+                    <button
+                      type="button"
+                      className={`tb-btn span-2 ${gameModeEnabled ? "active" : "connect-chip"}`}
+                      onClick={() => {
+                        setExpanded(false);
+                        onToggleGameMode();
+                      }}
+                    >
+                      {gameModeEnabled
+                        ? "🎮 关闭游戏模式（返回触控板）"
+                        : "🎮 开启游戏模式（WASD 摇杆 + 手柄）"}
+                    </button>
+                  )}
+                  {!isViewer && (
+                    <button
+                      type="button"
+                      className={`tb-btn ${showKeybar ? "active" : ""}`}
+                      onClick={onToggleKeybar}
+                    >
+                      ⌨️ {showKeybar ? "隐藏键盘栏" : "显示键盘栏"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`tb-btn ${zoomed ? "active" : ""}`}
+                    onClick={onToggleZoom}
+                  >
+                    {zoomed ? `🔍 还原 (${zoomScale.toFixed(1)}x)` : "🔍 放大 2x"}
+                  </button>
+                  {zoomed && (
+                    <button
+                      type="button"
+                      className={`tb-btn ${panMode ? "active" : ""}`}
+                      onClick={onTogglePanMode}
+                    >
+                      {panMode ? "🖐 拖屏中" : "🖐 单指拖屏"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`tb-btn ${zoomed ? "" : "span-2"}`}
+                    onClick={() => {
+                      setExpanded(false);
+                      setShowGestureGuide(true);
+                    }}
+                  >
+                    ？手势说明
+                  </button>
                 </div>
               </div>
+            )}
 
-              <div className="tb-mobile-grid">
-                <button
-                  type="button"
-                  className={`tb-btn ${streamSettings.autoAdapt ? "active" : ""}`}
-                  onClick={onToggleAutoAdapt}
-                >
-                  ⚡ 低延迟：{streamSettings.autoAdapt ? "开" : "关"}
-                </button>
-                <button
-                  type="button"
-                  className={`tb-btn ${
-                    audioEnabled && hud.permissions.audio ? "active" : ""
-                  }`}
-                  disabled={!hud.permissions.audio}
-                  onClick={onToggleAudio}
-                >
-                  {!hud.permissions.audio
-                    ? "🔇 未授权声音"
-                    : audioEnabled
-                      ? "🔊 声音：开"
-                      : "🔇 声音：关"}
-                </button>
-                {onToggleOrientation && (
+            {mobilePageIdx === 1 && (
+              <div className="tb-mobile-page">
+                <div className="tb-slide-control-row">
+                  <span className="tb-stream-label">画质</span>
+                  <div className="tb-segmented flex-1">
+                    {QUALITY_PRESETS.map((q) => (
+                      <button
+                        key={q.id}
+                        type="button"
+                        className={`tb-seg-btn ${
+                          streamSettings.qualityPreset === q.id ? "active" : ""
+                        }`}
+                        onClick={() => onChangeQualityPreset(q.id)}
+                      >
+                        {q.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="tb-slide-control-row">
+                  <span className="tb-stream-label">帧率</span>
+                  <div className="tb-segmented flex-1">
+                    {FPS_PRESETS.map((fps) => (
+                      <button
+                        key={fps}
+                        type="button"
+                        className={`tb-seg-btn ${
+                          streamSettings.targetFps === fps ? "active" : ""
+                        }`}
+                        onClick={() => onChangeTargetFps(fps)}
+                      >
+                        {fps}帧
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="tb-mobile-grid">
+                  <button
+                    type="button"
+                    className={`tb-btn ${streamSettings.autoAdapt ? "active" : ""}`}
+                    onClick={onToggleAutoAdapt}
+                  >
+                    ⚡ 低延迟：{streamSettings.autoAdapt ? "开" : "关"}
+                  </button>
+                  <button
+                    type="button"
+                    className={`tb-btn ${
+                      audioEnabled && hud.permissions.audio ? "active" : ""
+                    }`}
+                    disabled={!hud.permissions.audio}
+                    onClick={onToggleAudio}
+                  >
+                    {!hud.permissions.audio
+                      ? "🔇 未授权声音"
+                      : audioEnabled
+                        ? "🔊 声音：开"
+                        : "🔇 声音：关"}
+                  </button>
+                  {onToggleOrientation && (
+                    <button
+                      type="button"
+                      className="tb-btn"
+                      onClick={onToggleOrientation}
+                    >
+                      🔄 切换横竖屏
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="tb-btn"
-                    onClick={onToggleOrientation}
+                    onClick={onToggleFullscreen}
                   >
-                    🔄 切换横竖屏
+                    {fullscreen ? "退出全屏" : "⛶ 全屏画面"}
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="tb-btn"
-                  onClick={onToggleFullscreen}
-                >
-                  {fullscreen ? "退出全屏" : "⛶ 全屏画面"}
-                </button>
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* 第 3 页：文件与剪贴板 */}
-            <div className="tb-pager-slide">
-              <div className="tb-mobile-grid">
-                <button
-                  type="button"
-                  className={`tb-btn span-2 ${
-                    hud.permissions.fileTransfer ? "connect-chip" : ""
-                  }`}
-                  onClick={() => {
-                    setExpanded(false);
-                    onOpenFileTransfer();
-                  }}
-                >
-                  {hud.permissions.fileTransfer
-                    ? activeFileTaskCount > 0
-                      ? `📁 安全文件传输 (${activeFileTaskCount} 个进行中)`
-                      : "📁 打开安全文件传输（上传 / 下载）"
-                    : "📁 文件传输未授权 🔒（点击查看说明）"}
-                </button>
-                <button
-                  type="button"
-                  className="tb-btn"
-                  disabled={!hud.permissions.clipboard}
-                  onClick={onSendLocalClipboard}
-                >
-                  📤 发送剪贴板
-                </button>
-                <button
-                  type="button"
-                  className="tb-btn"
-                  disabled={!hud.permissions.clipboard}
-                  onClick={onReadRemoteClipboard}
-                >
-                  📥 读取剪贴板
-                </button>
-                <button
-                  type="button"
-                  className={`tb-btn span-2 ${
-                    clipboardEnabled && hud.permissions.clipboard ? "active" : ""
-                  }`}
-                  disabled={!hud.permissions.clipboard}
-                  onClick={onToggleClipboard}
-                >
-                  {!hud.permissions.clipboard
-                    ? "📋 本次会话未授权剪贴板"
-                    : clipboardEnabled
-                      ? "📋 本次自动同步剪贴板：已开启"
-                      : "📋 本次自动同步剪贴板：默认关闭"}
-                </button>
+            {mobilePageIdx === 2 && (
+              <div className="tb-mobile-page">
+                <div className="tb-mobile-grid">
+                  <button
+                    type="button"
+                    className={`tb-btn span-2 ${
+                      hud.permissions.fileTransfer ? "connect-chip" : ""
+                    }`}
+                    onClick={() => {
+                      setExpanded(false);
+                      onOpenFileTransfer();
+                    }}
+                  >
+                    {hud.permissions.fileTransfer
+                      ? activeFileTaskCount > 0
+                        ? `📁 安全文件传输 (${activeFileTaskCount} 个进行中)`
+                        : "📁 打开安全文件传输（上传 / 下载）"
+                      : "📁 文件传输未授权 🔒（点击查看说明）"}
+                  </button>
+                  <button
+                    type="button"
+                    className="tb-btn"
+                    disabled={!hud.permissions.clipboard}
+                    onClick={onSendLocalClipboard}
+                  >
+                    📤 发送剪贴板
+                  </button>
+                  <button
+                    type="button"
+                    className="tb-btn"
+                    disabled={!hud.permissions.clipboard}
+                    onClick={onReadRemoteClipboard}
+                  >
+                    📥 读取剪贴板
+                  </button>
+                  <button
+                    type="button"
+                    className={`tb-btn span-2 ${
+                      clipboardEnabled && hud.permissions.clipboard ? "active" : ""
+                    }`}
+                    disabled={!hud.permissions.clipboard}
+                    onClick={onToggleClipboard}
+                  >
+                    {!hud.permissions.clipboard
+                      ? "📋 本次会话未授权剪贴板"
+                      : clipboardEnabled
+                        ? "📋 本次自动同步剪贴板：已开启"
+                        : "📋 本次自动同步剪贴板：默认关闭"}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* 第 4 页：系统与会话操作 */}
-            <div className="tb-pager-slide">
-              <div className="tb-mobile-grid">
-                <button
-                  type="button"
-                  className="tb-btn"
-                  onClick={() => {
-                    setExpanded(false);
-                    onReconnect();
-                  }}
-                >
-                  🔄 重新连接
-                </button>
-                {!isViewer && (
-                  <>
-                    <button
-                      type="button"
-                      className="tb-btn"
-                      onClick={() => onSpecialCombo("show_desktop")}
-                    >
-                      🖥️ 显示桌面
-                    </button>
-                    <button
-                      type="button"
-                      className="tb-btn"
-                      disabled={!hud.permissions.admin}
-                      onClick={() => onSpecialCombo("task_manager")}
-                    >
-                      任务管理器{!hud.permissions.admin ? " 🔒" : ""}
-                    </button>
-                    <button
-                      type="button"
-                      className="tb-btn"
-                      disabled={!hud.permissions.admin}
-                      onClick={() => onSpecialCombo("lock_screen")}
-                    >
-                      锁屏{!hud.permissions.admin ? " 🔒" : ""}
-                    </button>
-                  </>
-                )}
+            {mobilePageIdx === 3 && (
+              <div className="tb-mobile-page">
+                <div className="tb-mobile-grid">
+                  <button
+                    type="button"
+                    className="tb-btn"
+                    onClick={() => {
+                      setExpanded(false);
+                      onReconnect();
+                    }}
+                  >
+                    🔄 重新连接
+                  </button>
+                  {!isViewer && isAndroidTarget && onAndroidAction && (
+                    <>
+                      <button
+                        type="button"
+                        className="tb-btn"
+                        onClick={() => onAndroidAction("back")}
+                      >
+                        ◀ 返回
+                      </button>
+                      <button
+                        type="button"
+                        className="tb-btn"
+                        onClick={() => onAndroidAction("home")}
+                      >
+                        ● 主页
+                      </button>
+                      <button
+                        type="button"
+                        className="tb-btn"
+                        onClick={() => onAndroidAction("recents")}
+                      >
+                        ▢ 多任务
+                      </button>
+                      <button
+                        type="button"
+                        className="tb-btn"
+                        onClick={() => onAndroidAction("notifications")}
+                      >
+                        🔔 通知栏
+                      </button>
+                    </>
+                  )}
+                  {!isViewer && !isAndroidTarget && (
+                    <>
+                      <button
+                        type="button"
+                        className="tb-btn"
+                        onClick={() => onSpecialCombo("show_desktop")}
+                      >
+                        🖥️ 显示桌面
+                      </button>
+                      <button
+                        type="button"
+                        className="tb-btn"
+                        disabled={!hud.permissions.admin}
+                        onClick={() => onSpecialCombo("task_manager")}
+                      >
+                        任务管理器{!hud.permissions.admin ? " 🔒" : ""}
+                      </button>
+                      <button
+                        type="button"
+                        className="tb-btn"
+                        disabled={!hud.permissions.admin}
+                        onClick={() => onSpecialCombo("lock_screen")}
+                      >
+                        锁屏{!hud.permissions.admin ? " 🔒" : ""}
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       )}
@@ -653,6 +711,52 @@ export const FloatingToolbar: React.FC<Props> = ({
               📊 连接诊断
             </button>
           </div>
+
+          {isAndroidTarget && !isViewer && onAndroidAction && (
+            <div className="tb-group">
+              <div className="tb-group-title">📱 远端手机系统控制</div>
+              <div className="tb-group-row">
+                <button type="button" className="tb-btn" onClick={() => onAndroidAction("back")}>
+                  ◀ 返回
+                </button>
+                <button type="button" className="tb-btn" onClick={() => onAndroidAction("home")}>
+                  ● 主页
+                </button>
+                <button type="button" className="tb-btn" onClick={() => onAndroidAction("recents")}>
+                  ▢ 多任务
+                </button>
+                <button type="button" className="tb-btn" onClick={() => onAndroidAction("notifications")}>
+                  🔔 通知栏
+                </button>
+                <button type="button" className="tb-btn" onClick={() => onAndroidAction("quick_settings")}>
+                  ⚡ 快捷开关
+                </button>
+                <button type="button" className="tb-btn" onClick={() => onAndroidAction("lock_screen")}>
+                  🔒 锁屏
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!isAndroidTarget && !isViewer && onToggleGameMode && (
+            <div className="tb-group">
+              <div className="tb-group-title">
+                🎮 游戏手柄（{connectedGamepadCount > 0 ? `已连 ${connectedGamepadCount} 个手柄` : "插入手柄自动识别"}）
+              </div>
+              <div className="tb-group-row">
+                <button
+                  type="button"
+                  className={`tb-btn ${gameModeEnabled ? "active" : ""}`}
+                  onClick={() => {
+                    setExpanded(false);
+                    onToggleGameMode();
+                  }}
+                >
+                  {gameModeEnabled ? "🎮 关闭虚拟摇杆/手柄面板" : "🎮 打开游戏模式 / 手柄设置"}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="tb-group">
             <div className="tb-group-title">画面与声音</div>

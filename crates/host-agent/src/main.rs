@@ -6,6 +6,7 @@ mod credentials;
 mod desktop;
 mod encoder;
 mod file_transfer;
+mod gamepad;
 mod history;
 mod host_ipc;
 mod input;
@@ -1652,6 +1653,7 @@ async fn run_signaling_loop(
         sess.close().await;
     }
     input.set_input_paused(false);
+    input.unplug_all_gamepads();
     flush_runtime_state(
         state_file,
         &cfg.device_id,

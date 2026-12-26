@@ -30,6 +30,7 @@ webrtc = "0.14"
 opus-pure = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+vigem-rust = { version = "0.2", default-features = false, features = ["x360"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

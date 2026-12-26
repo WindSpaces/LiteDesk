@@ -32,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.webkit.WebViewAssetLoader
+import com.antigravity.mobile.gamepad.GamepadInputManager
 import com.antigravity.mobile.remote.LiteDeskJsBridge
 
 private const val LITEDESK_ENTRY_URL = "https://appassets.androidplatform.net/assets/litedesk/index.html"
@@ -46,6 +47,7 @@ private const val LITEDESK_ENTRY_URL = "https://appassets.androidplatform.net/as
 fun RemoteDesktopScreen(
     initialProfileJson: String,
     pushedProfileJson: String?,
+    gamepadManager: GamepadInputManager,
     onProfilePushedConsumed: () -> Unit,
     onSetFullscreen: (Boolean) -> Unit,
     onToggleOrientation: () -> Unit,
@@ -114,11 +116,13 @@ fun RemoteDesktopScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            gamepadManager.attachWebView(null)
             pendingFileChooser?.onReceiveValue(null)
             pendingFileChooser = null
             bridge.disconnectSignaling()
             webViewRef?.let { wv ->
                 wv.removeJavascriptInterface("AndroidLiteDesk")
+                wv.removeJavascriptInterface("AndroidLiteDeskGamepad")
                 wv.stopLoading()
                 wv.loadUrl("about:blank")
                 wv.destroy()
@@ -156,6 +160,7 @@ fun RemoteDesktopScreen(
                     }
 
                     addJavascriptInterface(bridge, "AndroidLiteDesk")
+                    addJavascriptInterface(gamepadManager, "AndroidLiteDeskGamepad")
 
                     webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(
@@ -169,6 +174,7 @@ fun RemoteDesktopScreen(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             isPageReady = true
+                            gamepadManager.attachWebView(view)
                         }
                     }
 
