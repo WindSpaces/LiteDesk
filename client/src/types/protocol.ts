@@ -434,6 +434,10 @@ export type ControlMessage =
       small_motor: number;
     }
   | {
+      type: "cursor_state";
+      visible: boolean;
+    }
+  | {
       type: "stats_ping";
       seq: number;
       client_ts_ms: number;
@@ -457,6 +461,7 @@ export type ControlMessage =
       controller_name?: string | null;
       input_paused?: boolean;
       gamepad_vigem_available?: boolean;
+      cursor_visible?: boolean;
     };
 
 export interface HudStats {
@@ -468,6 +473,7 @@ export interface HudStats {
   width: number;
   height: number;
   connectionType: "P2P直连" | "服务器中继" | "探测中";
+  remoteCursorVisible?: boolean | null;
   isSecureDesktop: boolean;
   packetLossPct: number;
   jitterMs: number;

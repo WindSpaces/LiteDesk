@@ -101,10 +101,12 @@ pub struct SharedMediaHub {
     any_relay: Arc<AtomicBool>,
     any_audio_enabled: Arc<AtomicBool>,
     telemetry: Arc<Mutex<LiveTelemetry>>,
+    cursor_visible_tx: watch::Sender<bool>,
 }
 
 impl SharedMediaHub {
     pub fn new(default_mode: QualityMode, relay_max_bitrate_kbps: u32) -> Arc<Self> {
+        let (cursor_visible_tx, _) = watch::channel(true);
         Arc::new(Self {
             default_mode,
             relay_max_bitrate_kbps,
@@ -121,7 +123,16 @@ impl SharedMediaHub {
             // PRIV-02: desktop audio defaults to OFF until an authorized client explicitly enables it.
             any_audio_enabled: Arc::new(AtomicBool::new(false)),
             telemetry: Arc::new(Mutex::new(LiveTelemetry::default())),
+            cursor_visible_tx,
         })
+    }
+
+    pub fn is_cursor_visible(&self) -> bool {
+        *self.cursor_visible_tx.borrow()
+    }
+
+    pub fn subscribe_cursor_visible(&self) -> watch::Receiver<bool> {
+        self.cursor_visible_tx.subscribe()
     }
 
     pub fn active_client_count(&self) -> u32 {
@@ -336,6 +347,7 @@ impl SharedMediaHub {
             let is_relay = Arc::clone(&self.any_relay);
             let relay_cap = self.relay_max_bitrate_kbps;
             let telemetry = Arc::clone(&self.telemetry);
+            let cursor_vis_tx = self.cursor_visible_tx.clone();
             std::thread::Builder::new()
                 .name("litedesk-video-shared".to_string())
                 .spawn(move || {
@@ -348,6 +360,7 @@ impl SharedMediaHub {
                         is_relay,
                         relay_cap,
                         telemetry,
+                        cursor_vis_tx,
                     ) {
                         error!(error = %e, "Shared Windows video capture/encode pipeline exited with error");
                     }
@@ -841,6 +854,7 @@ impl ActiveRemoteSession {
                                 controller_name: cur_ctrl_name,
                                 input_paused: input_ctrl.is_input_paused(),
                                 gamepad_vigem_available: input_ctrl.is_gamepad_vigem_available(),
+                                cursor_visible: Some(hub_ctrl.is_cursor_visible()),
                             };
                             if let Ok(payload) = serde_json::to_string(&pong) {
                                 let _ = dc_reply.send_text(payload).await;
@@ -852,6 +866,31 @@ impl ActiveRemoteSession {
                     }
                 })
             }));
+        }
+
+        // Push real-time Windows cursor visibility changes (<10ms) so mobile Game Mode
+        // automatically switches between 3D relative camera and direct menu tapping.
+        {
+            let mut cursor_rx = media_hub.subscribe_cursor_visible();
+            let dc_cursor = Arc::clone(&dc_ctrl);
+            let mut stop_cursor = stop_rx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = stop_cursor.changed() => break,
+                        res = cursor_rx.changed() => {
+                            if res.is_err() {
+                                break;
+                            }
+                            let visible = *cursor_rx.borrow_and_update();
+                            let msg = ControlMessage::CursorState { visible };
+                            if let Ok(json) = serde_json::to_string(&msg) {
+                                let _ = dc_cursor.send_text(json).await;
+                            }
+                        }
+                    }
+                }
+            });
         }
 
         // Forward ViGEmBus Xbox 360 rumble feedback back to active controller(s).
@@ -1253,6 +1292,7 @@ fn run_win_video_loop(
     is_relay: Arc<AtomicBool>,
     relay_max_bitrate_kbps: u32,
     telemetry: Arc<Mutex<LiveTelemetry>>,
+    cursor_visible_tx: watch::Sender<bool>,
 ) -> Result<()> {
     use crate::capture::win::{CaptureOutcome, DesktopCapturer};
     use crate::encoder::win::{EncoderConfig, MfH264Encoder};
@@ -1377,6 +1417,15 @@ fn run_win_video_loop(
 
         match capturer.capture_nv12(capture_timeout_ms, true) {
             Ok(CaptureOutcome::Frame(nv12_tex)) => {
+                let cursor_menu_vis = capturer.is_cursor_free_for_menu();
+                cursor_visible_tx.send_if_modified(|prev| {
+                    if *prev != cursor_menu_vis {
+                        *prev = cursor_menu_vis;
+                        true
+                    } else {
+                        false
+                    }
+                });
                 let enc_start = Instant::now();
                 let encoded = if encoder.is_hardware() {
                     encoder.encode_frame(Some(&nv12_tex), None, force_idr)

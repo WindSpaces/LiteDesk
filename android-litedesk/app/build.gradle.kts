@@ -27,8 +27,8 @@ android {
         applicationId = "com.litedesk.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.2"
+        versionCode = 5
+        versionName = "1.1.3"
 
         ndk {
             // Focus on mainstream 64-bit ARM devices (cuts WebRTC native APK size from ~50MB to ~16MB)

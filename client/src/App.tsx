@@ -2336,6 +2336,7 @@ export const App: React.FC = () => {
             canControlMouse={canControlMouse}
             canControlKeyboard={canControlKeyboard}
             hostHasVigem={Boolean(hud.gamepadVigemAvailable)}
+            remoteCursorVisible={hud.remoteCursorVisible ?? null}
             settings={gameSettings}
             connectedGamepads={connectedGamepads}
             onChangeSettings={handleUpdateGameSettings}

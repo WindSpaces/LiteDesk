@@ -653,8 +653,20 @@ export class RemoteSessionController {
           inputPaused: nextPaused,
           qualityTier,
           gamepadVigemAvailable: Boolean(msg.gamepad_vigem_available),
+          remoteCursorVisible:
+            typeof msg.cursor_visible === "boolean"
+              ? msg.cursor_visible
+              : this.hud.remoteCursorVisible ?? null,
         };
         this.callbacks.onHudUpdate({ ...this.hud });
+      } else if (msg.type === "cursor_state") {
+        if (this.hud.remoteCursorVisible !== msg.visible) {
+          this.hud = {
+            ...this.hud,
+            remoteCursorVisible: msg.visible,
+          };
+          this.callbacks.onHudUpdate({ ...this.hud });
+        }
       } else if (msg.type === "gamepad_rumble") {
         this.callbacks.onGamepadRumble?.(
           msg.pad_index ?? 0,

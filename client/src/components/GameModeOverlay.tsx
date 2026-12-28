@@ -19,6 +19,7 @@ interface Props {
   canControlMouse: boolean;
   canControlKeyboard: boolean;
   hostHasVigem: boolean;
+  remoteCursorVisible: boolean | null;
   settings: GameModeSettings;
   connectedGamepads: ConnectedGamepadInfo[];
   onChangeSettings: (next: GameModeSettings) => void;
@@ -27,6 +28,9 @@ interface Props {
 }
 
 const PRESET_ORDER: GamePresetId[] = ["fps", "arpg", "moba", "minimal"];
+const MIN_VIRTUAL_HOLD_MS = 65;
+const CAMERA_TRANSITION_GUARD_MS = 160;
+const MAX_CAMERA_STEP_PX = 95;
 
 function cloneSettings(src: GameModeSettings): GameModeSettings {
   const customLayouts: GameModeSettings["customLayouts"] = {};
@@ -41,12 +45,40 @@ function cloneSettings(src: GameModeSettings): GameModeSettings {
   return { ...src, customLayouts };
 }
 
+/**
+ * Computes exact rendered video rect inside `object-fit: contain` `.remote-video`
+ * so direct menu taps map 1:1 to in-game UI icons even on ultrawide phones with letterbox bars.
+ */
+function getRemoteVideoRect(fallbackEl: HTMLElement | null): DOMRect | null {
+  const video = document.querySelector(".remote-video") as HTMLVideoElement | null;
+  if (video) {
+    const box = video.getBoundingClientRect();
+    const vw = video.videoWidth || 1920;
+    const vh = video.videoHeight || 1080;
+    if (box.width > 10 && box.height > 10) {
+      const boxRatio = box.width / box.height;
+      const vidRatio = vw / Math.max(1, vh);
+      if (vidRatio > boxRatio) {
+        const renderedH = box.width / vidRatio;
+        const offsetY = (box.height - renderedH) / 2;
+        return new DOMRect(box.left, box.top + offsetY, box.width, renderedH);
+      } else {
+        const renderedW = box.height * vidRatio;
+        const offsetX = (box.width - renderedW) / 2;
+        return new DOMRect(box.left + offsetX, box.top, renderedW, box.height);
+      }
+    }
+  }
+  return fallbackEl ? fallbackEl.getBoundingClientRect() : null;
+}
+
 export const GameModeOverlay: React.FC<Props> = ({
   session,
   enabled,
   canControlMouse,
   canControlKeyboard,
   hostHasVigem,
+  remoteCursorVisible,
   settings,
   connectedGamepads,
   onChangeSettings,
@@ -55,6 +87,8 @@ export const GameModeOverlay: React.FC<Props> = ({
 }) => {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [editMode, setEditMode] = useState(false);
+  const [manualMenuMode, setManualMenuMode] = useState(false);
+  const [suppressAutoMenu, setSuppressAutoMenu] = useState(false);
   const [draftSettings, setDraftSettings] = useState<GameModeSettings>(() =>
     cloneSettings(settings)
   );
@@ -75,9 +109,23 @@ export const GameModeOverlay: React.FC<Props> = ({
   const stickPointerIdRef = useRef<number | null>(null);
   const stickOriginRef = useRef({ x: 0, y: 0, radius: 56 });
   const heldStickKeysRef = useRef<Set<string>>(new Set());
+
+  // 3D camera pointer with deadzone & anti-jerk guard window
   const cameraPointerIdRef = useRef<number | null>(null);
+  const cameraOriginRef = useRef({ x: 0, y: 0 });
+  const cameraPastDeadzoneRef = useRef(false);
   const cameraLastRef = useRef({ x: 0, y: 0 });
   const cameraFracRef = useRef({ x: 0, y: 0 });
+  const cameraGuardUntilRef = useRef<number>(0);
+
+  // Menu Direct-Tap pointer (sends exact absolute clicks/drags, zero camera spin)
+  const menuPointerIdRef = useRef<number | null>(null);
+  const menuDownAtRef = useRef<number>(0);
+  const menuLastMoveSentRef = useRef<number>(0);
+  const menuReleaseTimerRef = useRef<number | null>(null);
+  const altHeldByMenuRef = useRef(false);
+  const prevMenuTapModeRef = useRef(false);
+
   const buttonPointersRef = useRef<
     Map<
       number,
@@ -91,8 +139,6 @@ export const GameModeOverlay: React.FC<Props> = ({
     pointerId: number;
     controlId: string;
   } | null>(null);
-
-  const MIN_VIRTUAL_HOLD_MS = 65;
 
   const actionKey = (action: VirtualControlAction): string =>
     action.kind === "key"
@@ -117,7 +163,38 @@ export const GameModeOverlay: React.FC<Props> = ({
   const controls = getActiveControls(activeSettings);
   const joystickControl = controls.find((c) => c.action.kind === "joystick");
 
+  const autoMenuActive =
+    !isDraftActive &&
+    !suppressAutoMenu &&
+    settings.autoMenuCursorMode &&
+    remoteCursorVisible === true;
+  const isMenuTapMode = !isDraftActive && (manualMenuMode || autoMenuActive);
+
+  // Clear one-time auto-menu suppression whenever host cursor hides again.
+  useEffect(() => {
+    if (remoteCursorVisible === false) {
+      setSuppressAutoMenu(false);
+    }
+  }, [remoteCursorVisible]);
+
+  const releaseMenuAltIfHeld = useCallback(() => {
+    if (altHeldByMenuRef.current) {
+      altHeldByMenuRef.current = false;
+      session.sendKey("AltLeft", false);
+    }
+  }, [session]);
+
   const releaseAllVirtualInputs = useCallback(() => {
+    if (menuReleaseTimerRef.current !== null) {
+      window.clearTimeout(menuReleaseTimerRef.current);
+      menuReleaseTimerRef.current = null;
+      session.sendMouseButton("left", false);
+    }
+    if (menuPointerIdRef.current !== null) {
+      menuPointerIdRef.current = null;
+      session.sendMouseButton("left", false);
+    }
+    releaseMenuAltIfHeld();
     for (const entry of pendingReleaseTimersRef.current.values()) {
       window.clearTimeout(entry.timer);
       sendVirtualAction(entry.action, false);
@@ -139,11 +216,67 @@ export const GameModeOverlay: React.FC<Props> = ({
     buttonPointersRef.current.clear();
     stickPointerIdRef.current = null;
     cameraPointerIdRef.current = null;
+    cameraPastDeadzoneRef.current = false;
     setPressedIds({});
     setStickUi((s) =>
       s.active ? { ...s, active: false, dx: 0, dy: 0, activeKeys: [] } : s
     );
-  }, [session, settings.joystickOutputMode, sendVirtualAction]);
+  }, [
+    session,
+    settings.joystickOutputMode,
+    sendVirtualAction,
+    releaseMenuAltIfHeld,
+  ]);
+
+  // Transition anti-jerk protection: whenever switching from Menu Direct-Tap back to 3D Camera
+  // (e.g., player closed inventory/map/Esc menu or exited manual menu mode), discard 160ms of residual motion!
+  useEffect(() => {
+    const wasMenu = prevMenuTapModeRef.current;
+    prevMenuTapModeRef.current = isMenuTapMode;
+
+    if (wasMenu && !isMenuTapMode) {
+      cameraPointerIdRef.current = null;
+      cameraPastDeadzoneRef.current = false;
+      cameraGuardUntilRef.current = performance.now() + CAMERA_TRANSITION_GUARD_MS;
+    } else if (!wasMenu && isMenuTapMode) {
+      // Entering menu mode: release held 3D camera / WASD stick cleanly so character doesn't keep running!
+      cameraPointerIdRef.current = null;
+      cameraPastDeadzoneRef.current = false;
+      stickPointerIdRef.current = null;
+      for (const code of heldStickKeysRef.current) {
+        session.sendKey(code, false);
+      }
+      heldStickKeysRef.current.clear();
+      setStickUi((s) =>
+        s.active ? { ...s, active: false, dx: 0, dy: 0, activeKeys: [] } : s
+      );
+    }
+  }, [isMenuTapMode, session]);
+
+  // Optional auto-hold AltLeft when user manually enables Menu Direct-Tap (Genshin / WuWa quick cursor).
+  useEffect(() => {
+    if (!enabled || isDraftActive) {
+      releaseMenuAltIfHeld();
+      return;
+    }
+    if (manualMenuMode && settings.menuModeHoldAlt && canControlKeyboard) {
+      if (!altHeldByMenuRef.current) {
+        altHeldByMenuRef.current = true;
+        session.sendKey("AltLeft", true);
+      }
+    } else if (altHeldByMenuRef.current) {
+      releaseMenuAltIfHeld();
+      cameraGuardUntilRef.current = performance.now() + CAMERA_TRANSITION_GUARD_MS;
+    }
+  }, [
+    enabled,
+    isDraftActive,
+    manualMenuMode,
+    settings.menuModeHoldAlt,
+    canControlKeyboard,
+    session,
+    releaseMenuAltIfHeld,
+  ]);
 
   useEffect(() => {
     if (!enabled || editMode || showSettingsModal) {
@@ -155,6 +288,7 @@ export const GameModeOverlay: React.FC<Props> = ({
     if (!enabled) {
       setShowSettingsModal(false);
       setEditMode(false);
+      setManualMenuMode(false);
       setSelectedControlId(null);
     }
   }, [enabled]);
@@ -170,8 +304,22 @@ export const GameModeOverlay: React.FC<Props> = ({
 
   if (!enabled) return null;
 
+  const toVideoNormalizedCoords = (clientX: number, clientY: number) => {
+    const rect = getRemoteVideoRect(overlayRef.current);
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      return { xNorm: 32768, yNorm: 32768 };
+    }
+    const nx = (clientX - rect.left) / rect.width;
+    const ny = (clientY - rect.top) / rect.height;
+    return {
+      xNorm: Math.max(0, Math.min(65535, Math.round(nx * 65535))),
+      yNorm: Math.max(0, Math.min(65535, Math.round(ny * 65535))),
+    };
+  };
+
   const openSettingsModal = () => {
     releaseAllVirtualInputs();
+    setManualMenuMode(false);
     setDraftSettings(cloneSettings(settings));
     setSelectedControlId(null);
     setEditMode(false);
@@ -204,6 +352,12 @@ export const GameModeOverlay: React.FC<Props> = ({
     setEditMode(false);
     setSelectedControlId(null);
     setShowSettingsModal(true);
+  };
+
+  const sendQuickEscTap = () => {
+    if (!canControlKeyboard) return;
+    session.sendKey("Escape", true);
+    window.setTimeout(() => session.sendKey("Escape", false), MIN_VIRTUAL_HOLD_MS);
   };
 
   const updateStickVector = (clientX: number, clientY: number) => {
@@ -273,12 +427,37 @@ export const GameModeOverlay: React.FC<Props> = ({
 
   const handleZonePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (editMode || showSettingsModal) return;
+
+    // 1. Menu Direct-Tap Mode (auto-triggered when host shows cursor, or manual toggle):
+    //    Tap/drag anywhere directly clicks exact in-game UI coordinates without moving 3D camera!
+    if (isMenuTapMode) {
+      if (!canControlMouse || menuPointerIdRef.current !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (menuReleaseTimerRef.current !== null) {
+        window.clearTimeout(menuReleaseTimerRef.current);
+        menuReleaseTimerRef.current = null;
+        session.sendMouseButton("left", false);
+      }
+      menuPointerIdRef.current = e.pointerId;
+      menuDownAtRef.current = performance.now();
+      menuLastMoveSentRef.current = performance.now();
+      const { xNorm, yNorm } = toVideoNormalizedCoords(e.clientX, e.clientY);
+      session.sendMouseButton("left", true, xNorm, yNorm);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+
     const rect = overlayRef.current?.getBoundingClientRect();
     if (!rect) return;
     const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
     const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
 
-    // Left lower zone activates dynamic floating joystick (UU Remote feel)
+    // 2. Left lower zone activates dynamic floating joystick (UU Remote feel)
     if (
       settings.dynamicJoystick &&
       joystickControl &&
@@ -303,8 +482,12 @@ export const GameModeOverlay: React.FC<Props> = ({
       return;
     }
 
-    // Right / open area controls 3D camera look via smooth relative mouse deltas
+    // 3. Right / open area controls 3D camera look via smooth relative mouse deltas
+    //    (with transition guard window + start-of-touch deadzone + per-frame clamp!)
     if (canControlMouse && cameraPointerIdRef.current === null) {
+      if (performance.now() < cameraGuardUntilRef.current) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       try {
@@ -313,6 +496,8 @@ export const GameModeOverlay: React.FC<Props> = ({
         // Ignore
       }
       cameraPointerIdRef.current = e.pointerId;
+      cameraOriginRef.current = { x: e.clientX, y: e.clientY };
+      cameraPastDeadzoneRef.current = settings.cameraDeadzonePx <= 0;
       cameraLastRef.current = { x: e.clientX, y: e.clientY };
       cameraFracRef.current = { x: 0, y: 0 };
     }
@@ -353,6 +538,18 @@ export const GameModeOverlay: React.FC<Props> = ({
       return;
     }
 
+    if (menuPointerIdRef.current === e.pointerId) {
+      e.preventDefault();
+      // Only send absolute drag updates while still in menu mode (never after menu closes & locks 3D camera!)
+      if (!isMenuTapMode) return;
+      const now = performance.now();
+      if (now - menuLastMoveSentRef.current < 12) return;
+      menuLastMoveSentRef.current = now;
+      const { xNorm, yNorm } = toVideoNormalizedCoords(e.clientX, e.clientY);
+      session.sendMouseMoveAbs(xNorm, yNorm);
+      return;
+    }
+
     if (stickPointerIdRef.current === e.pointerId) {
       e.preventDefault();
       updateStickVector(e.clientX, e.clientY);
@@ -361,10 +558,39 @@ export const GameModeOverlay: React.FC<Props> = ({
 
     if (cameraPointerIdRef.current === e.pointerId) {
       e.preventDefault();
-      const rawDx =
-        (e.clientX - cameraLastRef.current.x) * settings.cameraSensitivity * 1.5;
-      const rawDy =
-        (e.clientY - cameraLastRef.current.y) * settings.cameraSensitivity * 1.5;
+      if (performance.now() < cameraGuardUntilRef.current) {
+        cameraLastRef.current = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      if (!cameraPastDeadzoneRef.current) {
+        const dist = Math.hypot(
+          e.clientX - cameraOriginRef.current.x,
+          e.clientY - cameraOriginRef.current.y
+        );
+        if (dist < settings.cameraDeadzonePx) {
+          return;
+        }
+        // Crossed deadzone cleanly: re-anchor last position here so there is zero initial snap!
+        cameraPastDeadzoneRef.current = true;
+        cameraLastRef.current = { x: e.clientX, y: e.clientY };
+        cameraFracRef.current = { x: 0, y: 0 };
+        return;
+      }
+
+      const rawDx = Math.max(
+        -MAX_CAMERA_STEP_PX,
+        Math.min(
+          MAX_CAMERA_STEP_PX,
+          (e.clientX - cameraLastRef.current.x) * settings.cameraSensitivity * 1.5
+        )
+      );
+      const rawDy = Math.max(
+        -MAX_CAMERA_STEP_PX,
+        Math.min(
+          MAX_CAMERA_STEP_PX,
+          (e.clientY - cameraLastRef.current.y) * settings.cameraSensitivity * 1.5
+        )
+      );
       cameraLastRef.current = { x: e.clientX, y: e.clientY };
 
       const accX = cameraFracRef.current.x + rawDx;
@@ -381,6 +607,21 @@ export const GameModeOverlay: React.FC<Props> = ({
   const handleZonePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (editDragRef.current?.pointerId === e.pointerId) {
       editDragRef.current = null;
+      return;
+    }
+    if (menuPointerIdRef.current === e.pointerId) {
+      menuPointerIdRef.current = null;
+      const elapsed = performance.now() - menuDownAtRef.current;
+      const remaining = Math.max(0, 55 - elapsed);
+      // Release left mouse WITHOUT coordinates so closing a menu never injects a post-lock absolute jump!
+      if (remaining <= 4) {
+        session.sendMouseButton("left", false);
+      } else {
+        menuReleaseTimerRef.current = window.setTimeout(() => {
+          menuReleaseTimerRef.current = null;
+          session.sendMouseButton("left", false);
+        }, remaining);
+      }
       return;
     }
     if (stickPointerIdRef.current === e.pointerId) {
@@ -400,6 +641,7 @@ export const GameModeOverlay: React.FC<Props> = ({
     }
     if (cameraPointerIdRef.current === e.pointerId) {
       cameraPointerIdRef.current = null;
+      cameraPastDeadzoneRef.current = false;
     }
   };
 
@@ -407,10 +649,9 @@ export const GameModeOverlay: React.FC<Props> = ({
     ctrl: VirtualGameControl,
     e: React.PointerEvent<HTMLDivElement>
   ) => {
+    if (showSettingsModal || isMenuTapMode) return;
     e.preventDefault();
     e.stopPropagation();
-
-    if (showSettingsModal) return;
 
     if (editMode) {
       setSelectedControlId(ctrl.id);
@@ -495,7 +736,6 @@ export const GameModeOverlay: React.FC<Props> = ({
 
     const finishRelease = () => {
       pendingReleaseTimersRef.current.delete(aKey);
-      // Only release if no other finger is currently holding the same action
       const stillHeld = Array.from(buttonPointersRef.current.values()).some(
         (other) => actionKey(other.action) === aKey
       );
@@ -595,7 +835,9 @@ export const GameModeOverlay: React.FC<Props> = ({
   return (
     <div
       ref={overlayRef}
-      className={`game-overlay ${editMode ? "editing" : ""} ${showSettingsModal ? "modal-open" : ""}`}
+      className={`game-overlay ${editMode ? "editing" : ""} ${
+        showSettingsModal ? "modal-open" : ""
+      } ${isMenuTapMode ? "menu-tap-mode" : ""}`}
       onPointerDown={handleZonePointerDown}
       onPointerMove={handleZonePointerMove}
       onPointerUp={handleZonePointerUp}
@@ -608,17 +850,69 @@ export const GameModeOverlay: React.FC<Props> = ({
           onPointerDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
         >
-          {connectedGamepads.length > 0 && (
+          {connectedGamepads.length > 0 && !isMenuTapMode && (
             <span className="game-pad-pill" title={connectedGamepads[0].name}>
               🎮 {effectiveGamepadLabel}
             </span>
           )}
+
+          {autoMenuActive && !manualMenuMode ? (
+            <button
+              type="button"
+              className="game-menu-pill"
+              title="已检测到游戏显示光标，自动切为菜单直点（点击可临时切回 3D 视角）"
+              onClick={() => {
+                setSuppressAutoMenu(true);
+                cameraGuardUntilRef.current =
+                  performance.now() + CAMERA_TRANSITION_GUARD_MS;
+                onNotify("🎯 已临时切回 3D 视角控制");
+              }}
+            >
+              🖱️ 菜单直点中
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`game-mini-btn ${manualMenuMode ? "active" : ""}`}
+              onClick={() => {
+                setManualMenuMode((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    onNotify(
+                      settings.menuModeHoldAlt
+                        ? "🖱️ 菜单直点已开启（已自动按住 Alt 呼出鼠标），直接点击游戏菜单不甩视角"
+                        : "🖱️ 菜单直点已开启：直接点击游戏内菜单，不会触发视角旋转"
+                    );
+                  } else {
+                    cameraGuardUntilRef.current =
+                      performance.now() + CAMERA_TRANSITION_GUARD_MS;
+                    onNotify("🎯 已切回 3D 视角与摇杆控制");
+                  }
+                  return next;
+                });
+              }}
+            >
+              {manualMenuMode ? "🎯 回视角" : "🖱️ 菜单"}
+            </button>
+          )}
+
+          {isMenuTapMode && (
+            <button
+              type="button"
+              className="game-mini-btn"
+              onClick={sendQuickEscTap}
+              title="发送 Esc 关闭游戏内菜单"
+            >
+              Esc
+            </button>
+          )}
+
           <button
             type="button"
             className="game-mini-btn"
             onClick={openSettingsModal}
           >
-            ⚙ 游戏设置
+            ⚙ 设置
           </button>
           <button
             type="button"
@@ -628,7 +922,7 @@ export const GameModeOverlay: React.FC<Props> = ({
               onExitGameMode();
             }}
           >
-            退出游戏
+            退出
           </button>
         </div>
       )}
@@ -917,6 +1211,22 @@ export const GameModeOverlay: React.FC<Props> = ({
                   />
                 </div>
                 <div className="game-slider-row">
+                  <span>视角起手防抖死区 ({draftSettings.cameraDeadzonePx}px)</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={16}
+                    step={1}
+                    value={draftSettings.cameraDeadzonePx}
+                    onChange={(e) =>
+                      setDraftSettings((prev) => ({
+                        ...prev,
+                        cameraDeadzonePx: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </div>
+                <div className="game-slider-row">
                   <span>手柄视角速度 ({draftSettings.gamepadLookSensitivity})</span>
                   <input
                     type="range"
@@ -935,6 +1245,32 @@ export const GameModeOverlay: React.FC<Props> = ({
               </div>
 
               <div className="game-drawer-toggles">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draftSettings.autoMenuCursorMode}
+                    onChange={(e) =>
+                      setDraftSettings((prev) => ({
+                        ...prev,
+                        autoMenuCursorMode: e.target.checked,
+                      }))
+                    }
+                  />
+                  主机显示光标时自动切「菜单直点」（打开背包/地图不甩视角）
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draftSettings.menuModeHoldAlt}
+                    onChange={(e) =>
+                      setDraftSettings((prev) => ({
+                        ...prev,
+                        menuModeHoldAlt: e.target.checked,
+                      }))
+                    }
+                  />
+                  点底部「🖱️ 菜单」时自动按住 Alt 呼出鼠标（适配原神/鸣潮）
+                </label>
                 <label>
                   <input
                     type="checkbox"

@@ -41,6 +41,12 @@ export interface GameModeSettings {
   gamepadDeadzone: number; // 0.08..0.35
   gamepadLookSensitivity: number; // 4..30 px per frame at full deflection
   gamepadRumbleEnabled: boolean;
+  /** Auto-switch Game Mode open area to direct menu tapping when host Windows cursor is visible. */
+  autoMenuCursorMode: boolean;
+  /** Hold AltLeft automatically when manually toggling Menu Direct-Tap mode (for Genshin/WuWa). */
+  menuModeHoldAlt: boolean;
+  /** Initial touch movement deadzone (CSS px) before rotating 3D camera (prevents tap micro-jitter). */
+  cameraDeadzonePx: number;
   customLayouts: Partial<Record<GamePresetId, VirtualGameControl[]>>;
 }
 
@@ -148,6 +154,9 @@ export function defaultGameModeSettings(): GameModeSettings {
     gamepadDeadzone: 0.16,
     gamepadLookSensitivity: 14,
     gamepadRumbleEnabled: true,
+    autoMenuCursorMode: true,
+    menuModeHoldAlt: false,
+    cameraDeadzonePx: 7,
     customLayouts: {},
   };
 }
@@ -181,6 +190,18 @@ export function loadGameModeSettings(): GameModeSettings {
         typeof parsed.gamepadLookSensitivity === "number"
           ? Math.max(4, Math.min(32, parsed.gamepadLookSensitivity))
           : base.gamepadLookSensitivity,
+      autoMenuCursorMode:
+        typeof parsed.autoMenuCursorMode === "boolean"
+          ? parsed.autoMenuCursorMode
+          : base.autoMenuCursorMode,
+      menuModeHoldAlt:
+        typeof parsed.menuModeHoldAlt === "boolean"
+          ? parsed.menuModeHoldAlt
+          : base.menuModeHoldAlt,
+      cameraDeadzonePx:
+        typeof parsed.cameraDeadzonePx === "number"
+          ? Math.max(0, Math.min(18, Math.round(parsed.cameraDeadzonePx)))
+          : base.cameraDeadzonePx,
       customLayouts: parsed.customLayouts ?? {},
     };
   } catch {

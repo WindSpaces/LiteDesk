@@ -30,8 +30,8 @@ pub mod win {
         IDXGISurface1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_DEFAULTSIZE,
-        DI_NORMAL, ICONINFO,
+        DrawIconEx, GetClipCursor, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING,
+        DI_DEFAULTSIZE, DI_NORMAL, ICONINFO,
     };
 
     const NV12_RING_LEN: usize = 3;
@@ -178,6 +178,23 @@ pub mod win {
 
         pub fn out_dimensions(&self) -> (u32, u32) {
             (self.out_width, self.out_height)
+        }
+
+        /// Returns `true` when Windows is displaying a normal desktop/menu cursor (not hidden
+        /// and not confined to a tiny center-screen 3D camera lock box).
+        pub fn is_cursor_free_for_menu(&self) -> bool {
+            if !self.last_cursor_visible {
+                return false;
+            }
+            let mut clip = RECT::default();
+            if unsafe { GetClipCursor(&mut clip) }.is_ok() {
+                let w = clip.right - clip.left;
+                let h = clip.bottom - clip.top;
+                if w > 0 && h > 0 && w <= 8 && h <= 8 {
+                    return false;
+                }
+            }
+            true
         }
 
         /// Dynamically changes GPU downscale target dimensions (e.g. when toggling modes).
@@ -666,7 +683,7 @@ pub mod win {
             ..Default::default()
         };
         if unsafe { GetCursorInfo(&mut ci) }.is_ok() {
-            let visible = (ci.flags.0 & CURSOR_SHOWING.0) != 0;
+            let visible = (ci.flags.0 & CURSOR_SHOWING.0) != 0 && !ci.hCursor.is_invalid();
             (visible, (ci.ptScreenPos.x, ci.ptScreenPos.y), ci.hCursor)
         } else {
             (false, (0, 0), Default::default())

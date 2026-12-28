@@ -417,6 +417,12 @@ pub enum ControlMessage {
         small_motor: u8,
     },
 
+    /// Host-to-client real-time cursor visibility state (true = menu/desktop cursor visible,
+    /// false = hidden or locked to center by a 3D game). Drives automatic Game Mode menu-tap switching.
+    CursorState {
+        visible: bool,
+    },
+
     /// Client-to-host latency probe.
     StatsPing {
         seq: u32,
@@ -450,6 +456,8 @@ pub enum ControlMessage {
         input_paused: bool,
         #[serde(default)]
         gamepad_vigem_available: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor_visible: Option<bool>,
     },
 }
 
@@ -514,5 +522,11 @@ mod tests {
         let raw_p = serde_json::to_string(&perm_msg).unwrap();
         let parsed_p: ControlMessage = serde_json::from_str(&raw_p).unwrap();
         assert_eq!(perm_msg, parsed_p);
+
+        let cur_msg = ControlMessage::CursorState { visible: false };
+        let raw_c = serde_json::to_string(&cur_msg).unwrap();
+        assert!(raw_c.contains(r#""type":"cursor_state""#));
+        let parsed_c: ControlMessage = serde_json::from_str(&raw_c).unwrap();
+        assert_eq!(cur_msg, parsed_c);
     }
 }
