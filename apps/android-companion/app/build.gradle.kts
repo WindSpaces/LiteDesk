@@ -22,18 +22,23 @@ android {
         }
     }
 
-    val keystorePath = (project.findProperty("LITEDESK_KEYSTORE_PATH") as String?)
+    val keystorePath = (project.findProperty("AGY_KEYSTORE_PATH") as String?)
+        ?: System.getenv("AGY_KEYSTORE_PATH")
+        ?: (project.findProperty("LITEDESK_KEYSTORE_PATH") as String?)
         ?: System.getenv("LITEDESK_KEYSTORE_PATH")
         ?: "keystore/release.jks"
     val keystoreFile = rootProject.file(keystorePath)
-    val storePasswordVal = (project.findProperty("LITEDESK_STORE_PASSWORD") as String?)
-        ?: (project.findProperty("AGY_STORE_PASSWORD") as String?)
+    val storePasswordVal = (project.findProperty("AGY_STORE_PASSWORD") as String?)
+        ?: System.getenv("AGY_STORE_PASSWORD")
+        ?: (project.findProperty("LITEDESK_STORE_PASSWORD") as String?)
         ?: System.getenv("LITEDESK_STORE_PASSWORD")
-    val keyAliasVal = (project.findProperty("LITEDESK_KEY_ALIAS") as String?)
-        ?: (project.findProperty("AGY_KEY_ALIAS") as String?)
+    val keyAliasVal = (project.findProperty("AGY_KEY_ALIAS") as String?)
+        ?: System.getenv("AGY_KEY_ALIAS")
+        ?: (project.findProperty("LITEDESK_KEY_ALIAS") as String?)
         ?: System.getenv("LITEDESK_KEY_ALIAS")
-    val keyPasswordVal = (project.findProperty("LITEDESK_KEY_PASSWORD") as String?)
-        ?: (project.findProperty("AGY_KEY_PASSWORD") as String?)
+    val keyPasswordVal = (project.findProperty("AGY_KEY_PASSWORD") as String?)
+        ?: System.getenv("AGY_KEY_PASSWORD")
+        ?: (project.findProperty("LITEDESK_KEY_PASSWORD") as String?)
         ?: System.getenv("LITEDESK_KEY_PASSWORD")
     val hasReleaseSigning = keystoreFile.exists() &&
         !storePasswordVal.isNullOrBlank() &&

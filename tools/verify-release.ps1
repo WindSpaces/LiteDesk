@@ -13,6 +13,7 @@
 param(
     [string]$ManifestPath = "dist\release-manifest.json",
     [string]$ExpectedCertSha256 = "",
+    [hashtable]$ExpectedCerts = $null,
     [switch]$AllowDirty,
     [switch]$SkipRepoCrossCheck
 )
@@ -22,12 +23,23 @@ $ErrorActionPreference = "Stop"
 $toolsDir = $PSScriptRoot
 $repoRoot = Split-Path -Parent $toolsDir
 
-$resolvedExpectedCert = if ($ExpectedCertSha256) {
-    ($ExpectedCertSha256 -replace '[^0-9a-fA-F]', '').ToUpperInvariant()
-} elseif ($env:LITEDESK_RELEASE_CERT_SHA256) {
-    ($env:LITEDESK_RELEASE_CERT_SHA256 -replace '[^0-9a-fA-F]', '').ToUpperInvariant()
-} else {
-    ""
+function Normalize-CertHex([string]$raw) {
+    if (-not $raw) { return "" }
+    return ($raw -replace '[^0-9a-fA-F]', '').ToUpperInvariant()
+}
+
+$resolvedExpectedCert = Normalize-CertHex $ExpectedCertSha256
+$perPackageCerts = @{}
+if ($env:LITEDESK_RELEASE_CERT_SHA256) {
+    $perPackageCerts["com.litedesk.mobile"] = Normalize-CertHex $env:LITEDESK_RELEASE_CERT_SHA256
+}
+if ($env:ANTIGRAVITY_RELEASE_CERT_SHA256) {
+    $perPackageCerts["com.antigravity.mobile"] = Normalize-CertHex $env:ANTIGRAVITY_RELEASE_CERT_SHA256
+}
+if ($ExpectedCerts) {
+    foreach ($k in $ExpectedCerts.Keys) {
+        $perPackageCerts[[string]$k] = Normalize-CertHex ([string]$ExpectedCerts[$k])
+    }
 }
 
 if (-not (Test-Path $ManifestPath)) {
@@ -215,11 +227,16 @@ foreach ($p in $products) {
                     $verifiedCert = ($m.Groups[1].Value -replace '[^0-9a-fA-F]', '').ToUpperInvariant()
                 }
             }
-            if ($resolvedExpectedCert) {
+            $targetExpectedCert = if ($perPackageCerts.ContainsKey($pkgId) -and $perPackageCerts[$pkgId]) {
+                $perPackageCerts[$pkgId]
+            } else {
+                $resolvedExpectedCert
+            }
+            if ($targetExpectedCert) {
                 if (-not $verifiedCert) {
                     Add-GateFail "Gate 6 (APK Signature)" "$label Expected signing cert SHA-256 specified, but APK certificate could not be extracted."
-                } elseif ($verifiedCert -ne $resolvedExpectedCert) {
-                    Add-GateFail "Gate 6 (APK Signature)" "$label Certificate SHA-256 mismatch (expected=$resolvedExpectedCert, actual=$verifiedCert)"
+                } elseif ($verifiedCert -ne $targetExpectedCert) {
+                    Add-GateFail "Gate 6 (APK Signature)" "$label Certificate SHA-256 mismatch (expected=$targetExpectedCert, actual=$verifiedCert)"
                 } else {
                     Add-GatePass "Gate 6 (APK Signature)" "$label Signed & certificate pinned ($($verifiedCert.Substring(0, 12))...)"
                 }
