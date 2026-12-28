@@ -256,8 +256,8 @@ foreach ($target in $Targets) {
             Write-Host "`n--- Packaging target: android-controller (com.litedesk.mobile) ---" -ForegroundColor Cyan
             $appDir = Join-Path $repoRoot "apps\android-controller"
             $assetsDst = Join-Path $appDir "app\src\main\assets\litedesk"
-            if (Test-Path $assetsDst) { Remove-Item -Path $assetsDst -Recurse -Force }
             New-Item -ItemType Directory -Path $assetsDst -Force | Out-Null
+            Get-ChildItem -Path $assetsDst -Force | Where-Object { $_.Name -ne '.gitkeep' } | Remove-Item -Recurse -Force
             Copy-Item -Path (Join-Path $webDistDir "*") -Destination $assetsDst -Recurse -Force
 
             $apkArgs = @{
@@ -311,8 +311,8 @@ foreach ($target in $Targets) {
             Write-Host "`n--- Packaging target: android-companion (com.antigravity.mobile) ---" -ForegroundColor Cyan
             $appDir = Join-Path $repoRoot "apps\android-companion"
             $assetsDst = Join-Path $appDir "app\src\main\assets\litedesk"
-            if (Test-Path $assetsDst) { Remove-Item -Path $assetsDst -Recurse -Force }
             New-Item -ItemType Directory -Path $assetsDst -Force | Out-Null
+            Get-ChildItem -Path $assetsDst -Force | Where-Object { $_.Name -ne '.gitkeep' } | Remove-Item -Recurse -Force
             Copy-Item -Path (Join-Path $webDistDir "*") -Destination $assetsDst -Recurse -Force
 
             $apkArgs = @{

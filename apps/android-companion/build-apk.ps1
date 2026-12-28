@@ -55,8 +55,8 @@ if (-not $SkipFrontendSync) {
         } finally {
             Pop-Location
         }
-        if (Test-Path $assetsDst) { Remove-Item -Path $assetsDst -Recurse -Force }
         New-Item -ItemType Directory -Path $assetsDst -Force | Out-Null
+        Get-ChildItem -Path $assetsDst -Force | Where-Object { $_.Name -ne '.gitkeep' } | Remove-Item -Recurse -Force
         Copy-Item -Path (Join-Path $webUiDir 'dist\*') -Destination $assetsDst -Recurse -Force
     }
 }
