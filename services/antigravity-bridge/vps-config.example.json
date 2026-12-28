@@ -1,0 +1,8 @@
+{
+  "enabled": false,
+  "host": "your-server.example.com",
+  "bridgePublicPort": 8765,
+  "litedeskPort": 9443,
+  "litedeskServerToken": "CHANGE_ME_TO_MATCH_LITEDESK_SERVER_TOKEN",
+  "litedeskCertFingerprint": "REPLACE_WITH_64_HEX_SHA256_FINGERPRINT"
+}

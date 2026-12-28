@@ -1,0 +1,8 @@
+{
+  "token": "CHANGE_ME_TO_RANDOM_HEX_TOKEN",
+  "host": "127.0.0.1",
+  "port": 8765,
+  "defaultWorkspace": "",
+  "workspaceRoots": [],
+  "publicUrl": ""
+}

@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antigravity Mobile · 手机配对中心</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card: #131a2a;
+      --card2: #1b253a;
+      --border: #26334d;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --indigo: #6366f1;
+      --cyan: #22d3ee;
+      --ok: #10b981;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at top right, rgba(99,102,241,0.22), transparent 45%),
+                  radial-gradient(circle at bottom left, rgba(34,211,238,0.14), transparent 45%),
+                  var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 28px 16px;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 780px;
+      display: grid;
+      gap: 18px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .title {
+      font-size: 24px;
+      font-weight: 700;
+      background: linear-gradient(90deg, #38bdf8, #818cf8);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin: 0;
+    }
+    .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--card);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 22px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 260px 1fr;
+      gap: 24px;
+      align-items: center;
+    }
+    @media (max-width: 680px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .qr-box {
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 240px;
+    }
+    .qr-box img { width: 220px; height: 220px; display: block; }
+    .field { margin-bottom: 14px; }
+    .label { font-size: 12px; color: var(--muted); margin-bottom: 6px; display: block; }
+    .input-row { display: flex; gap: 8px; }
+    input, select {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card2);
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--cyan); }
+    button {
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card2);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button.primary {
+      background: linear-gradient(90deg, var(--indigo), #4f46e5);
+      border-color: transparent;
+      color: #fff;
+    }
+    button:hover { filter: brightness(1.08); }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .chip {
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(99,102,241,0.14);
+      border: 1px solid rgba(99,102,241,0.35);
+      color: #c7d2fe;
+      cursor: pointer;
+    }
+    .notice {
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: rgba(245,158,11,0.12);
+      border: 1px solid rgba(245,158,11,0.35);
+      color: #fde68a;
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .notice.ok {
+      background: rgba(16,185,129,0.12);
+      border-color: rgba(16,185,129,0.35);
+      color: #a7f3d0;
+    }
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #1e293b;
+      border: 1px solid var(--cyan);
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 13px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <h1 class="title">Antigravity Mobile · 桌面桥接配对</h1>
+        <div class="subtitle">打开手机端 Antigravity 原生 App → 点击「扫码配对」直接连接电脑</div>
+      </div>
+      <div class="pill" id="statusPill">
+        <span class="dot warn" id="statusDot"></span>
+        <span id="statusText">正在检测引擎...</span>
+      </div>
+    </div>
+
+    <div id="agyBanner" class="notice" style="display:none;">
+      <div id="agyBannerText"></div>
+      <div style="display:flex;gap:8px;">
+        <button class="primary" onclick="launchAgyLogin()">打开 agy 登录窗口</button>
+        <button onclick="loadInfo(true)">重新检测</button>
+      </div>
+    </div>
+
+    <div id="tunnelBanner" class="notice" style="display:none;">
+      <div id="tunnelBannerText"></div>
+      <div style="display:flex;gap:8px;">
+        <button class="primary" id="reconnectBtn" onclick="reconnectTunnel()">立即重连隧道</button>
+        <button onclick="loadInfo(false)">刷新状态</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="grid">
+        <div class="qr-box">
+          <img id="qrImg" alt="配对二维码" />
+        </div>
+        <div>
+          <div class="field">
+            <label class="label">服务地址（支持切换局域网 IP 或输入 Tailscale / 公网域名，二维码会实时更新）</label>
+            <div class="input-row">
+              <input id="urlInput" type="text" placeholder="http://192.168.x.x:8765" oninput="refreshQr()" />
+              <button onclick="copyText('urlInput')">复制</button>
+            </div>
+            <div class="chips" id="lanChips"></div>
+          </div>
+
+          <div class="field">
+            <label class="label">访问令牌（Token）</label>
+            <div class="input-row">
+              <input id="tokenInput" type="text" readonly />
+              <button onclick="copyText('tokenInput')">复制</button>
+            </div>
+          </div>
+
+          <div class="field" style="margin-bottom:0;">
+            <label class="label">配对链接（也可直接复制发到手机粘贴导入）</label>
+            <div class="input-row">
+              <input id="pairUriInput" type="text" readonly />
+              <button class="primary" onclick="copyText('pairUriInput')">复制配对链接</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="font-size:13px;color:var(--muted);line-height:1.7;">
+      <strong style="color:var(--text);">外网 / 4G / 5G 连接说明：</strong><br />
+      1. 同一 Wi-Fi 下直接使用上方默认局域网 IP 扫码即可连接（若首次连不上，请确保 Windows 防火墙放行 TCP 8765 端口）。<br />
+      2. 外出使用 4G/5G 时，可将 Tailscale / ZeroTier / Radmin VPN 地址或自己的 frp / Cloudflare Tunnel 公网地址填入上方「服务地址」框，二维码会自动更新，手机扫一下就能随时随地原生直连。
+    </div>
+  </div>
+  <div class="toast" id="toast">已复制</div>
+
+  <script>
+    let pairData = null;
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      setTimeout(() => t.style.display = 'none', 1800);
+    }
+
+    function copyText(id) {
+      const el = document.getElementById(id);
+      navigator.clipboard.writeText(el.value).then(() => showToast('已复制到剪贴板'));
+    }
+
+    function refreshQr() {
+      if (!pairData) return;
+      const url = document.getElementById('urlInput').value.trim() || pairData.primaryUrl;
+      const qrSrc = `/api/pair-qr.svg?url=${encodeURIComponent(url)}&name=${encodeURIComponent(pairData.hostname)}`;
+      document.getElementById('qrImg').src = qrSrc;
+      const pairUri = `antigravity://pair?url=${encodeURIComponent(url)}&token=${encodeURIComponent(pairData.token)}&name=${encodeURIComponent(pairData.hostname)}`;
+      document.getElementById('pairUriInput').value = pairUri;
+    }
+
+    async function reconnectTunnel() {
+      const btn = document.getElementById('reconnectBtn');
+      btn.disabled = true;
+      btn.textContent = '重连中...';
+      try {
+        const res = await fetch('/api/local/tunnel-reconnect', { method: 'POST' });
+        const data = await res.json();
+        if (data.publicTunnelUrl) {
+          showToast('公网单通道已连接：' + data.publicTunnelUrl);
+        } else {
+          showToast(data.tunnelStatus || '已触发重连，请稍候刷新');
+        }
+        await loadInfo(false);
+      } catch (e) {
+        showToast('触发重连失败：' + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '立即重连隧道';
+      }
+    }
+
+    async function launchAgyLogin() {
+      const res = await fetch('/api/local/launch-agy-login', { method: 'POST' });
+      if (res.ok) {
+        showToast('已打开 agy 登录窗口，请在弹出的终端中完成 Google 授权后点击「重新检测」');
+      } else {
+        showToast('启动登录窗口失败');
+      }
+    }
+
+    async function loadInfo(refresh = false) {
+      const res = await fetch('/api/pair-info' + (refresh ? '?refresh=1' : ''));
+      pairData = await res.json();
+
+      document.getElementById('urlInput').value = pairData.primaryUrl;
+      document.getElementById('tokenInput').value = pairData.token;
+
+      const chips = document.getElementById('lanChips');
+      chips.innerHTML = '';
+      if (pairData.publicTunnelUrl) {
+        const pub = document.createElement('span');
+        pub.className = 'chip';
+        pub.style.background = 'rgba(16,185,129,0.18)';
+        pub.style.borderColor = 'rgba(16,185,129,0.5)';
+        pub.style.color = '#a7f3d0';
+        pub.textContent = '🌐 公网 HTTPS: ' + pairData.publicTunnelUrl;
+        pub.onclick = () => {
+          document.getElementById('urlInput').value = pairData.publicTunnelUrl;
+          const tBanner = document.getElementById('tunnelBanner');
+      const tText = document.getElementById('tunnelBannerText');
+      tBanner.style.display = 'flex';
+      if (pairData.publicTunnelUrl) {
+        tBanner.className = 'notice ok';
+        if (pairData.tunnelStatus && pairData.tunnelStatus.includes('VPS')) {
+          tText.textContent = `自建 VPS 专属公网通道已就绪：${pairData.publicTunnelUrl}（远程桌面直连 VPS 9443 + Coturn 中继，0 限流）`;
+        } else {
+          const wss = pairData.publicTunnelUrl.replace(/^https:/i, 'wss:') + '/ws/litedesk';
+          tText.textContent = `公网单通道已就绪：${pairData.publicTunnelUrl}（远程桌面已自动复用 ${wss}）`;
+        }
+      } else {
+        tBanner.className = 'notice';
+        const errHint = pairData.tunnelLastError ? ` · ${pairData.tunnelLastError}` : '';
+        tText.textContent = `公网隧道：${pairData.tunnelStatus || '连接中'}${errHint}`;
+      }
+
+      refreshQr();
+        };
+        chips.appendChild(pub);
+      }
+      (pairData.lanUrls || []).forEach(u => {
+        const span = document.createElement('span');
+        span.className = 'chip';
+        span.textContent = u;
+        span.onclick = () => {
+          document.getElementById('urlInput').value = u;
+          const tBanner = document.getElementById('tunnelBanner');
+      const tText = document.getElementById('tunnelBannerText');
+      tBanner.style.display = 'flex';
+      if (pairData.publicTunnelUrl) {
+        tBanner.className = 'notice ok';
+        if (pairData.tunnelStatus && pairData.tunnelStatus.includes('VPS')) {
+          tText.textContent = `自建 VPS 专属公网通道已就绪：${pairData.publicTunnelUrl}（远程桌面直连 VPS 9443 + Coturn 中继，0 限流）`;
+        } else {
+          const wss = pairData.publicTunnelUrl.replace(/^https:/i, 'wss:') + '/ws/litedesk';
+          tText.textContent = `公网单通道已就绪：${pairData.publicTunnelUrl}（远程桌面已自动复用 ${wss}）`;
+        }
+      } else {
+        tBanner.className = 'notice';
+        const errHint = pairData.tunnelLastError ? ` · ${pairData.tunnelLastError}` : '';
+        tText.textContent = `公网隧道：${pairData.tunnelStatus || '连接中'}${errHint}`;
+      }
+
+      refreshQr();
+        };
+        chips.appendChild(span);
+      });
+
+      const dot = document.getElementById('statusDot');
+      const statusText = document.getElementById('statusText');
+      const banner = document.getElementById('agyBanner');
+      const bannerText = document.getElementById('agyBannerText');
+
+      if (pairData.agyAuthenticated) {
+        dot.className = 'dot ok';
+        statusText.textContent = `agy CLI 已就绪 · ${pairData.hostname}`;
+        banner.style.display = 'flex';
+        banner.className = 'notice ok';
+        bannerText.textContent = '电脑端 agy CLI 已登录，手机扫码后即可体验 100% 纯原生流式对话与桌面会话同步！';
+      } else {
+        dot.className = 'dot warn';
+        statusText.textContent = `待授权 agy CLI · ${pairData.hostname}`;
+        banner.style.display = 'flex';
+        banner.className = 'notice';
+        bannerText.textContent = `提示：桌面端历史会话已可直接同步查看；如需在手机原生发消息给电脑，请先完成一次 agy CLI 的 Google 登录授权。（${pairData.agyStatusMessage}）`;
+      }
+
+      const tBanner = document.getElementById('tunnelBanner');
+      const tText = document.getElementById('tunnelBannerText');
+      tBanner.style.display = 'flex';
+      if (pairData.publicTunnelUrl) {
+        tBanner.className = 'notice ok';
+        if (pairData.tunnelStatus && pairData.tunnelStatus.includes('VPS')) {
+          tText.textContent = `自建 VPS 专属公网通道已就绪：${pairData.publicTunnelUrl}（远程桌面直连 VPS 9443 + Coturn 中继，0 限流）`;
+        } else {
+          const wss = pairData.publicTunnelUrl.replace(/^https:/i, 'wss:') + '/ws/litedesk';
+          tText.textContent = `公网单通道已就绪：${pairData.publicTunnelUrl}（远程桌面已自动复用 ${wss}）`;
+        }
+      } else {
+        tBanner.className = 'notice';
+        const errHint = pairData.tunnelLastError ? ` · ${pairData.tunnelLastError}` : '';
+        tText.textContent = `公网隧道：${pairData.tunnelStatus || '连接中'}${errHint}`;
+      }
+
+      refreshQr();
+    }
+
+    loadInfo();
+  </script>
+</body>
+</html>

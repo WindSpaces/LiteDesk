@@ -12,38 +12,52 @@ dist/
 .vite/
 
 # Tauri & Windows bundles
+apps/desktop/gen/android/app/build/
+apps/desktop/gen/android/.gradle/
+apps/desktop/resources/*.exe
 client/src-tauri/gen/android/app/build/
 client/src-tauri/gen/android/.gradle/
 client/src-tauri/resources/*.exe
 
-# Android / Gradle
-android/.gradle/
-android/.kotlin/
+# Android / Gradle (shared library modules + both Android apps)
+.gradle/
+**/.gradle/
+**/.kotlin/
 android/build/
-android/app/build/
-android/captures/
-android/.externalNativeBuild/
-android/.cxx/
-android/local.properties
-android/keystore/
-android/app/src/main/assets/litedesk/index.html
-android/app/src/main/assets/litedesk/assets/
-android-litedesk/.gradle/
-android-litedesk/.kotlin/
-android-litedesk/build/
-android-litedesk/app/build/
-android-litedesk/captures/
-android-litedesk/.externalNativeBuild/
-android-litedesk/.cxx/
-android-litedesk/local.properties
-android-litedesk/keystore/
-android-litedesk/app/src/main/assets/litedesk/index.html
-android-litedesk/app/src/main/assets/litedesk/assets/
+android/*/build/
+apps/android-controller/build/
+apps/android-controller/app/build/
+apps/android-controller/captures/
+apps/android-controller/.externalNativeBuild/
+apps/android-controller/.cxx/
+apps/android-controller/local.properties
+apps/android-controller/keystore/
+apps/android-controller/app/src/main/assets/litedesk/index.html
+apps/android-controller/app/src/main/assets/litedesk/assets/
+apps/android-companion/build/
+apps/android-companion/app/build/
+apps/android-companion/captures/
+apps/android-companion/.externalNativeBuild/
+apps/android-companion/.cxx/
+apps/android-companion/local.properties
+apps/android-companion/keystore/
+apps/android-companion/app/src/main/assets/litedesk/index.html
+apps/android-companion/app/src/main/assets/litedesk/assets/
 *.iml
 *.apk
 *.aab
 *.keystore
 *.jks
+
+# Services runtime state, third-party tunnel binaries & Python cache
+services/antigravity-bridge/data/
+services/antigravity-bridge/bin/
+services/ota-server/data/
+services/ota-server/config.json
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
 
 # Runtime secrets, credentials, configs & logs
 *.pem
@@ -59,9 +73,6 @@ litedesk-host.toml
 litedesk-runtime.json
 credentials.json
 vps-config.json
-bridge/data/
-__pycache__/
-*.pyc
 
 # OS / IDE
 .DS_Store
