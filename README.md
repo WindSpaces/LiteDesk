@@ -1,8 +1,15 @@
 # LiteDesk
 
-**轻量、安全、低延迟的自托管跨端远程桌面与远程游戏系统**（Windows 被控端 + Linux 私有信令/中继服务 + Windows Tauri 桌面客户端 + **独立纯远程控制 Android 客户端 `android-litedesk`** + Android 伴侣端 `android`）。
+**轻量、安全、低延迟的自托管跨端远程桌面与远程游戏系统（多产品、共享核心 Monorepo）**
 
-全栈采用 **Rust + WebRTC + Tauri 2.0 + React/TypeScript + Kotlin Jetpack Compose** 构建，围绕「默认安全、显式授权、PC↔手机双向控制、游戏模式与手柄适配、硬件零拷贝低延迟」设计。
+一个主仓库统一维护：
+- **Rust 核心层（`crates/`）**：信令服务、Windows DXGI/硬编被控端、LocalSystem 守护服务、二进制控制协议。
+- **共享远控前端（`web/remote-ui/`）**：React/TypeScript WebRTC 远控画布，**只构建一次**，供桌面端与两个 Android App 复用。
+- **Windows 桌面端（`apps/desktop/`）**：Tauri 2.0 桌面壳（原生游戏锁定、Win 键底层钩子、托盘通知、安全文件传输）。
+- **独立纯远程控制 Android App（`apps/android-controller/`，`com.litedesk.mobile`）**：PC↔手机双向控制、免 Root 手机被控、游戏模式、通用实体手柄与独立 OTA 通道。
+- **Antigravity 伴侣 Android App（`apps/android-companion/`，`com.antigravity.mobile`）**：官方入口、扫码配对、伴侣桥接与远程控制（与独立端包名隔离，可同机共存）。
+- **共享 Android Kotlin 核心（`android/`）**：`remote-core`、`invite`、`webview-bridge`、`gamepad`、`updater` 公共模块。
+- **云端与本地服务（`services/`）**：多产品统一 OTA 服务（`services/ota-server/`）与 Antigravity 电脑桥接服务（`services/antigravity-bridge/`）。
 
 ---
 
@@ -14,24 +21,19 @@
 - **画质 / 帧率自由切换 + 智能稳延迟**：支持 30 / 60 / 90fps 与超清 / 高清 / 标清 / 流畅档位切换，结合实时 RTT/丢包自适应调节。
 - **桌面音频与紧凑二进制输入**：WASAPI Loopback 捕获桌面声音 + Rust Opus 编码；高频鼠标移动与 16 字节手柄状态经快速通道发送，被控端内置非阻塞最小按压保底（28ms），防止网络合包造成游戏丢帧。
 
-### 2. PC↔Android 双向远程控制与独立纯控制 App（`android-litedesk/`）
-- **独立纯远程控制 App（`com.litedesk.mobile`）**：聚焦远程控制与被控共享，采用 `arm64-v8a` 精简架构（安装包约 15 MB），与 `android/` 伴侣端互不冲突、可并存安装。
-- **电脑远程控制手机（免 Root）**：基于 Android `MediaProjection` + 原生 WebRTC 硬件 H.264 推流 + `AccessibilityService` 注入点击/滑动/返回/主页/多任务/通知栏操作；支持一次性邀请二维码、Argon2id 密码验证、连入审批与一键暂停输入。
-- **内置云端 OTA 检查更新**：支持 App 启动静默检查、设置页下载进度条、SHA-256 完整性校验与系统安装器一键升级（配套 `deploy/ota_server.py v3.1.0` 独立通道 `/api/litedesk-mobile/*`）。
+### 2. PC↔Android 双向远程控制与双产品矩阵
+- **独立纯控制 App（`apps/android-controller` / `com.litedesk.mobile`）**：最小权限、`arm64-v8a` 精简架构，支持电脑远程控制手机（免 Root `MediaProjection` + `AccessibilityService`）与独立 OTA 通道 `/api/litedesk-mobile/latest`。
+- **Antigravity 伴侣 App（`apps/android-companion` / `com.antigravity.mobile`）**：集成官方入口与桌面桥接，共享同一套 `android/` Kotlin 远控核心与 `web/remote-ui` 前端，独立 OTA 通道 `/api/app/latest`。
 
-### 3. 游戏模式、实体手柄适配与 PC 独占键鼠（v3.5）
-- **手机端游戏模式（参考 UU 远程交互）**：
-  - 左侧动态浮现 WASD 摇杆 + 外环自动 Shift 冲刺 + 右侧滑屏 3D 视角控制。
-  - 内置 4 套开箱即用预设（`FPS 射击`、`动作 RPG`、`MOBA / 策略`、`极简 WASD`），所有虚拟技能键均带 `65ms` 最小按压保底与高频连点保护，确保左键/E/Q/F 等单点技能 100% 触发。
-  - 键位自定义整合于「⚙ 游戏设置」居中弹窗，支持新增/删除自定义按键与可视化拖动改位，点「保存生效」应用。
-- **通用实体手柄适配**：支持蓝牙 / USB-OTG Xbox、PS DualSense/DS4、Switch Pro 及第三方手柄；Windows 被控端自动检测 ViGEmBus 驱动实现原生 Xbox 360 虚拟手柄透传与游戏震动回传，未安装驱动时自动回退免驱键鼠映射。
-- **PC 端原生游戏锁定与系统键独占**：
-  - 点击顶部 `🎮 游戏` 启用 **Pointer Lock 360° 无限相对视角 + Win32 `ClipCursor` 防划出约束**，隐藏并锁定本机光标防止玩游戏时鼠标划出屏幕；按 **`Ctrl + Alt`** 或 `Alt + Tab` 随时安全释放。
-  - Windows 桌面端通过独立线程底层键盘钩子 `WH_KEYBOARD_LL` 独占拦截左/右 **`Win` 键**，焦点在远程窗口时按 `Win` / `Win+D` / `Win+E` / `Win+R` **仅作用于远端电脑**，不会同时呼出两台电脑开始菜单。
+### 3. 游戏模式、实体手柄适配、防视角乱飘与 PC 独占键鼠
+- **智能游戏菜单直点（防视角偏移）**：被控端实时检测系统光标显隐（`<10ms` 推送 `CursorState`）；游戏内打开背包/设置呼出鼠标指针时自动切为精确直点模式，配合 160ms 状态切换保护与 7px 滑屏死区，彻底避免点击菜单触发视角甩飞，并支持快捷 `Alt 指针` 切换。
+- **手机端游戏模式（参考 UU 远程交互）**：左侧动态浮现 WASD 摇杆 + 外环自动 Shift 冲刺 + 右侧滑屏 3D 视角控制，内置 4 套游戏预设与居中「⚙ 游戏设置」改键弹窗，虚拟键 65ms 按压保底确保左键/E/Q/F 稳定触发。
+- **通用实体手柄适配**：支持蓝牙 / USB-OTG Xbox、PS DualSense/DS4、Switch Pro 及第三方手柄；Windows 被控端自动检测 ViGEmBus 实现原生 Xbox 360 虚拟手柄透传与震动回传，未安装驱动时自动回退免驱键鼠映射。
+- **PC 端原生游戏锁定与系统键独占**：`Pointer Lock` + Win32 `ClipCursor` 防止鼠标划出窗口，独立线程 `WH_KEYBOARD_LL` 独占拦截左/右 `Win` 键，焦点在远程窗口时按 `Win` 仅作用于远端电脑（`Ctrl + Alt` 随时释放）。
 
-### 4. 默认安全与显式权限控制
-- **最小默认权限**：默认「允许控制」仅授予**查看画面 + 鼠标 + 键盘**；剪贴板、桌面声音、安全文件传输与管理员/UAC 操作默认关闭，须审批显式勾选并在被控端强制校验。
-- **后台原生通知、单次邀请与可信设备绑定**：支持 `litedesk://invite` 与 HTTPS 邀请链接/二维码（不含长期密码）、可信设备独立权限上限、短时内存恢复令牌、受控目录双向文件传输与 UAC 安全桌面控制。
+### 4. 默认安全与发布门禁
+- **最小默认权限**：默认「允许控制」仅授予**查看画面 + 鼠标 + 键盘**；剪贴板、桌面声音、安全文件传输与 UAC 管理员操作默认关闭，须审批显式勾选并在被控端强制校验。
+- **单次邀请与发布门禁**：支持 `litedesk://invite` 与 HTTPS 邀请链接/二维码；正式发版由 `tools/package.ps1` 与 `tools/verify-release.ps1` 强制校验签名证书、包名、版本、Git 干净状态、SHA-256 及 OTA 通道隔离。
 
 ---
 
@@ -40,20 +42,42 @@
 ```text
 LiteDesk/
 ├── crates/
-│   ├── protocol/          # 信令 JSON 协议、权限掩码、5 字节鼠标与 16 字节手柄二进制帧、分片文件协议
-│   ├── server/            # Linux/Windows 轻量信令服、临时邀请校验、TURN 临时凭证签发
-│   ├── host-agent/        # Windows 被控端（DXGI 抓屏、硬编 H.264、WASAPI、ViGEmBus 虚拟手柄、输入防抖、文件传输）
-│   └── host-service/      # Windows LocalSystem 服务守护（UAC / 锁屏控制）
-├── client/                # Tauri 2.0 桌面客户端（含 Win 键钩子/ClipCursor）+ 共享 React/TS 前端
-├── android-litedesk/      # 独立纯远程控制 Android App（PC↔手机双向控制 + 游戏模式 + 实体手柄 + 云端 OTA）
-├── android/               # Antigravity Android 伴侣端（官方入口 + LiteDesk 控制 + 游戏模式与手柄 + OTA）
-├── deploy/                # Linux 服务端一键安装脚本、coturn 模板、多端云端 OTA 服务 (v3.1.0) 与防火墙模板
-├── build-pc-client.ps1    # Windows 一键编译打包脚本（输出 NSIS 安装包、便携版与构建溯源清单）
-├── start-local-demo.ps1   # Windows 本机一键联调脚本
-├── .nvmrc                 # 固定 Node.js LTS 版本声明
-├── LICENSE                # MIT License
-└── SECURITY.md            # 安全架构与漏洞披露说明
+│   ├── protocol/                  # 信令 JSON 协议、权限掩码、5B 鼠标 / 16B 手柄二进制帧、光标状态、分片文件协议
+│   ├── server/                    # Linux/Windows 轻量信令服、临时邀请校验、TURN 临时凭证签发
+│   ├── host-agent/                # Windows 被控端（DXGI 抓屏、硬编 H.264、WASAPI、ViGEmBus、光标追踪、输入防抖）
+│   └── host-service/              # Windows LocalSystem 服务守护（UAC / 锁屏控制）
+├── web/
+│   └── remote-ui/                 # 共享 React/TypeScript 远控前端（只构建一次，桌面端与双 Android 复用）
+├── apps/
+│   ├── desktop/                   # Windows Tauri 2.0 桌面客户端壳（Win 键钩子 / ClipCursor / 托盘通知）
+│   ├── android-controller/        # 独立纯远程控制 App (com.litedesk.mobile)
+│   └── android-companion/         # Antigravity 伴侣 App (com.antigravity.mobile)
+├── android/                       # 共享 Android Kotlin 核心库模块
+│   ├── remote-core/               # 聚合门面模块与共享模型
+│   ├── invite/                    # 邀请链接解析与严格校验
+│   ├── webview-bridge/            # WebView 资产加载、OkHttp 证书指纹固定、JS 信令与下载桥
+│   ├── gamepad/                   # 通用实体手柄映射与震动回传
+│   └── updater/                   # 云端 OTA 检查更新、流式下载与 SHA-256 校验
+├── services/
+│   ├── antigravity-bridge/        # Antigravity 桌面桥接服务与单元测试
+│   └── ota-server/                # 多产品统一云端 OTA 服务与单元测试
+├── deploy/                        # Linux 服务端一键安装脚本、coturn 模板与防火墙规则模板
+├── tools/
+│   ├── package.ps1                # 统一打包入口（共享前端单次构建 + 多端打包 + 统一发布清单）
+│   └── verify-release.ps1         # 发布前六项强制安全门禁校验
+├── docs/                          # 架构说明、产品矩阵、安全规范与路径过滤 CI 模板
+├── build-pc-client.ps1            # Windows 桌面端独立打包脚本
+├── start-local-demo.ps1           # Windows 本机一键联调脚本
+├── .nvmrc                         # 固定 Node.js LTS 版本声明
+├── LICENSE                        # MIT License
+└── SECURITY.md                    # 安全架构与漏洞披露说明
 ```
+
+更多专题文档：
+- [Monorepo 架构与三端合并说明](docs/architecture/monorepo-structure.md)
+- [产品矩阵与独立发版标签约定](docs/products/README.md)
+- [安全与发布合规规范](docs/security/README.md)
+- [发布流水线与 GitHub Actions CI 模板](docs/release/README.md)
 
 ---
 
@@ -61,9 +85,10 @@ LiteDesk/
 
 ### 环境要求
 - **Rust**：stable 工具链（`cargo` / `rustc`）
-- **Node.js**：`>= 20 LTS`（推荐见 [`.nvmrc`](.nvmrc) 中的 `22.14.0`）
+- **Node.js**：`>= 20 LTS`（推荐见 [`.nvmrc`](.nvmrc)）
 - **Android 构建（可选）**：JDK 17 + Android SDK（API 35）
-- **Windows 原生 Xbox 手柄透传（可选）**：在被控电脑安装 [ViGEmBus](https://github.com/nefarius/ViGEmBus) 驱动（未安装时自动使用免驱键鼠映射）
+- **Python 3.10+（可选）**：运行 `services/ota-server` 或 `services/antigravity-bridge` 与测试
+- **Windows 原生 Xbox 手柄透传（可选）**：在被控电脑安装 [ViGEmBus](https://github.com/nefarius/ViGEmBus) 驱动
 
 ### 1. 本机快速联调（Windows）
 
@@ -71,94 +96,85 @@ LiteDesk/
 # 1. 编译信令服与被控端
 cargo build --release -p litedesk-server -p litedesk-host
 
-# 2. 一键启动本机演示环境（信令服 127.0.0.1:9443 + 被控端）
+# 2. 启动本机演示环境（信令服 127.0.0.1:9443 + 被控端 + 桌面客户端）
 .\start-local-demo.ps1
 
-# 3. 启动桌面客户端开发模式
-cd client
+# 3. 桌面客户端前端/Tauri 开发热重载
+cd web\remote-ui
 npm ci
-npm run tauri dev
+cd ..\..\apps\desktop
+..\..\web\remote-ui\node_modules\.bin\tauri.cmd dev
 ```
 
 ### 2. 部署私有 Linux 信令与中继服务器
 
 ```bash
-# 在 Linux 服务器编译 litedesk-server
 cargo build --release -p litedesk-server
-
-# 运行一键初始化脚本（自动配置 systemd 与 coturn 临时凭证）
 chmod +x deploy/setup-linux-server.sh
 sudo ./deploy/setup-linux-server.sh <你的服务器公网IP或域名>
 
-# 将编译产物部署至 /opt/litedesk/litedesk-server 并启动
 sudo cp target/release/litedesk-server /opt/litedesk/litedesk-server
 sudo systemctl enable --now litedesk-server
 journalctl -u litedesk-server -n 30
 ```
 
-防火墙 / 安全组建议放行端口（亦见 `deploy/lighthouse-firewall-rules.csv`）：
+建议放行端口（亦见 `deploy/lighthouse-firewall-rules.csv`）：
 - `TCP 9443`：WSS 信令服务
 - `TCP/UDP 3478`：STUN / TURN 中继
 - `UDP 49152-49252`：TURN 媒体中继端口段
-- `TCP 8765`（可选）：自托管云端 OTA 更新服务（`deploy/ota_server.py`）
+- `TCP 8765`（可选）：自托管多端 OTA 更新服务（`services/ota-server/ota_server.py`）
 
-### 3. 打包 Windows 桌面客户端
-
-```powershell
-# 干净构建：自动执行类型检查、Rust/Tauri 单元测试、编译 litedesk-host.exe 并生成 NSIS 安装包与溯源清单
-.\build-pc-client.ps1 -NoCloudPreset -SkipCloudUpload
-```
-
-产物输出在 `dist/`：
-- `LiteDesk-v<version>-win-x64-setup.exe`
-- `LiteDesk-v<version>-win-x64-portable.exe`
-- `build-provenance-v<version>.json`（包含提交哈希、工具链版本、测试状态与 SHA-256）
-
-### 4. 构建独立纯远程控制 Android 客户端（`android-litedesk/`）
+### 3. 统一构建打包与发布门禁校验（推荐）
 
 ```powershell
-cd android-litedesk
+# 一次构建共享 web/remote-ui，复用同一份前端包产出三端制品与统一 release-manifest.json
+.\tools\package.ps1 -Targets desktop,android-controller,android-companion -NoCloudPreset -Changelog "Release notes"
 
-# 自动从 ../client 构建干净 WebView 资产、运行单元测试并打包 arm64-v8a Release APK
-.\build-apk.ps1
+# 正式发布前执行六项强制门禁校验（签名/证书指纹/包名/版本/Git 干净度/SHA-256/OTA 通道隔离）
+.\tools\verify-release.ps1 -ManifestPath dist\release-manifest.json -ExpectedCertSha256 "<YOUR_RELEASE_CERT_SHA256>"
 ```
 
-如需构建**已签名正式版 APK**（切勿将 keystore 或密码提交到仓库），通过环境变量传入签名信息（同样适用于 `android/` 伴侣端）：
+Android 正式签名信息通过环境变量注入（严禁提交 keystore 或密码到仓库）：
 
 ```powershell
 $env:LITEDESK_KEYSTORE_PATH  = "keystore/release.jks"
 $env:LITEDESK_STORE_PASSWORD = "<your-store-password>"
 $env:LITEDESK_KEY_ALIAS      = "<your-key-alias>"
 $env:LITEDESK_KEY_PASSWORD   = "<your-key-password>"
-.\build-apk.ps1
 ```
+
+### 4. 发布标签约定
+
+不同产品使用独立版本号与带前缀的 Git Tag：
+- `desktop-v<semver>`（如 `desktop-v3.5.4`）
+- `android-controller-v<semver>`（如 `android-controller-v1.1.3`）
+- `android-companion-v<semver>`（如 `android-companion-v3.5.4`）
+- `antigravity-bridge-v<semver>`（如 `antigravity-bridge-v3.0.0`）
 
 ---
 
-## 运行自动化测试
+## 运行全量自动化测试
 
 ```powershell
-# 1. 前端 TypeScript 类型检查与构建
-cd client
-npm ci
-npx tsc --noEmit
-npm run build
-cd ..
+# 1. 共享前端 TypeScript 检查与构建
+cd web\remote-ui; npm ci; npx tsc --noEmit; npm run build; cd ..\..
 
-# 2. Rust 工作区单元测试 + 跨模块真进程 WebRTC 闭环集成测试
+# 2. Rust 核心工作区单测 + 跨模块 WebRTC 闭环测试
 $env:LITEDESK_SUPPRESS_TOAST = "1"
 cargo test --workspace
 
-# 3. Tauri 桌面壳单元测试（托盘/Toast/协议/凭据存储/底层键盘钩子映射）
-cargo test --manifest-path client/src-tauri/Cargo.toml --lib
+# 3. Windows 桌面壳（apps/desktop）单元测试
+cargo test --manifest-path apps/desktop/Cargo.toml --lib
 
-# 4. 独立纯控制 Android App 单元测试（邀请链接/Argon2id/手柄映射）
-cd android-litedesk
-.\gradlew.bat :app:testDebugUnitTest
+# 4. 独立纯控制 Android App + 共享 Kotlin 更新模块单测
+cd apps\android-controller; .\gradlew.bat :updater:testDebugUnitTest :app:testDebugUnitTest --no-daemon; cd ..\..
 
 # 5. Antigravity 伴侣 Android App 单元测试
-cd ..\android
-.\gradlew.bat :app:testDebugUnitTest
+cd apps\android-companion; .\gradlew.bat :app:testDebugUnitTest --no-daemon; cd ..\..
+
+# 6. Python 服务端单元测试（OTA 服务 + 桌面桥接服务）
+python -m unittest discover -s services/ota-server -p "test_*.py" -v
+python -m unittest discover -s services/antigravity-bridge -p "test_*.py" -v
 ```
 
 ---

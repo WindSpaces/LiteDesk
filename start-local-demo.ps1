@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $serverExe = Join-Path $root 'target\release\litedesk-server.exe'
 $hostExe   = Join-Path $root 'target\release\litedesk-host.exe'
-$clientExe = Join-Path $root 'client\src-tauri\target\release\litedesk-client.exe'
+$clientExe = Join-Path $root 'apps\desktop\target\release\litedesk-client.exe'
 
 foreach ($bin in @($serverExe, $hostExe, $clientExe)) {
     if (!(Test-Path $bin)) {

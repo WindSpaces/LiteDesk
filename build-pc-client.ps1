@@ -2,17 +2,20 @@
     [string]$Changelog = "",
     [string]$RuntimeConfigPath = "",
     [string]$UpdateBaseUrl = "",
+    [string]$WebBundleSha256 = "",
     [switch]$NoCloudPreset,
     [switch]$SkipCloudUpload,
+    [switch]$SkipFrontendBuild,
     [switch]$SkipTests
 )
 
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$clientDir = Join-Path $repoRoot "client"
+$webUiDir = Join-Path $repoRoot "web\remote-ui"
+$desktopDir = Join-Path $repoRoot "apps\desktop"
 $distDir = Join-Path $repoRoot "dist"
-$clientDistDir = Join-Path $clientDir "dist"
+$webDistDir = Join-Path $webUiDir "dist"
 
 # BUILD-01 #1: Prefer modern Node.js LTS (Vite 6 requires Node >= 20)
 $modernNodeDir = Join-Path $env:LOCALAPPDATA "Programs\nodejs"
@@ -32,7 +35,7 @@ if ($nodeVer -match '^v(\d+)\.') {
     }
 }
 
-$tauriConf = Get-Content (Join-Path $clientDir "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
+$tauriConf = Get-Content (Join-Path $desktopDir "tauri.conf.json") -Raw | ConvertFrom-Json
 $version = [string]$tauriConf.version
 $verCode = 0
 if ($version -match '^(\d+)\.(\d+)\.(\d+)') {
@@ -40,9 +43,12 @@ if ($version -match '^(\d+)\.(\d+)\.(\d+)') {
 }
 Write-Host "[LiteDesk PC Build] Version: v$version (code=$verCode) | Node: $nodeVer | npm: $npmVer | $cargoVer" -ForegroundColor Cyan
 
-# BUILD-01 #5: Fail-fast clean slate — remove stale frontend dist & previous installer of this version
-if (Test-Path $clientDistDir) {
-    Remove-Item -Path $clientDistDir -Recurse -Force
+# BUILD-01 #5: Fail-fast clean slate — remove stale frontend dist (unless reusing unified build) & previous installer
+if (-not $SkipFrontendBuild -and (Test-Path $webDistDir)) {
+    Remove-Item -Path $webDistDir -Recurse -Force
+}
+if ($SkipFrontendBuild -and (-not (Test-Path (Join-Path $webDistDir "index.html")))) {
+    throw "-SkipFrontendBuild was specified, but $webDistDir\index.html does not exist."
 }
 $setupFileName = "LiteDesk-v$version-win-x64-setup.exe"
 $setupDst = Join-Path $distDir $setupFileName
@@ -58,7 +64,7 @@ try {
     $rev = & git rev-parse HEAD 2>$null
     if ($LASTEXITCODE -eq 0 -and $rev) { $gitCommit = $rev.Trim() }
     $st = & git status --porcelain 2>$null
-    if ($LASTEXITCODE -eq 0 -and $st) { $gitDirty = ($st.Count -gt 0) }
+    if ($LASTEXITCODE -eq 0 -and $st) { $gitDirty = (@($st).Count -gt 0) }
 } catch {} finally {
     Pop-Location
 }
@@ -69,9 +75,13 @@ $rustTestsPassed = $false
 $tauriTestsPassed = $false
 
 if (-not $SkipTests) {
-    Write-Host "[LiteDesk PC Build] Preflight 1/3: TypeScript typecheck..." -ForegroundColor Cyan
-    Push-Location $clientDir
+    Write-Host "[LiteDesk PC Build] Preflight 1/3: TypeScript typecheck (web/remote-ui)..." -ForegroundColor Cyan
+    Push-Location $webUiDir
     try {
+        if (-not (Test-Path "node_modules")) {
+            & npm.cmd ci
+            if ($LASTEXITCODE -ne 0) { throw "npm ci failed in web/remote-ui" }
+        }
         & npx.cmd tsc --noEmit
         if ($LASTEXITCODE -ne 0) { throw "TypeScript typecheck failed" }
         $typecheckPassed = $true
@@ -90,10 +100,10 @@ if (-not $SkipTests) {
         Pop-Location
     }
 
-    Write-Host "[LiteDesk PC Build] Preflight 3/3: Tauri desktop lib unit tests..." -ForegroundColor Cyan
+    Write-Host "[LiteDesk PC Build] Preflight 3/3: Tauri desktop lib unit tests (apps/desktop)..." -ForegroundColor Cyan
     Push-Location $repoRoot
     try {
-        & cargo test --manifest-path client/src-tauri/Cargo.toml --lib
+        & cargo test --manifest-path apps/desktop/Cargo.toml --lib
         if ($LASTEXITCODE -ne 0) { throw "Tauri lib unit tests failed" }
         $tauriTestsPassed = $true
     } finally {
@@ -113,62 +123,99 @@ try {
 } finally {
     Pop-Location
 }
-$resDir = Join-Path $clientDir "src-tauri\resources"
+$resDir = Join-Path $desktopDir "resources"
 New-Item -ItemType Directory -Path $resDir -Force | Out-Null
 $bundledHostDst = Join-Path $resDir "litedesk-host.exe"
 Copy-Item -Path $hostBin -Destination $bundledHostDst -Force
 $bundledHostHash = (Get-FileHash -Path $bundledHostDst -Algorithm SHA256).Hash.ToUpper()
 $bundledHostSize = [int64](Get-Item $bundledHostDst).Length
-Write-Host "[LiteDesk PC Build] Bundled fresh litedesk-host.exe ($("{0:N2}" -f ($bundledHostSize / 1MB)) MB) into Tauri resources." -ForegroundColor Green
+Write-Host "[LiteDesk PC Build] Bundled fresh litedesk-host.exe ($("{0:N2}" -f ($bundledHostSize / 1MB)) MB) into apps/desktop/resources." -ForegroundColor Green
 
-# Inject non-password cloud VPS connection + OTA update defaults at build time
+# Inject non-password cloud VPS connection + OTA update defaults at build time (only when building frontend here)
 $cloudPresetInjected = $false
-if (-not $NoCloudPreset -and (Test-Path $RuntimeConfigPath)) {
-    $rt = Get-Content $RuntimeConfigPath -Raw | ConvertFrom-Json
-    $serverUrl = [string]($rt.publicServerUrl)
-    if (-not $serverUrl) { $serverUrl = [string]($rt.serverUrl) }
-    $env:VITE_DEFAULT_SERVER_URL = $serverUrl
-    $env:VITE_DEFAULT_DEVICE_ID = [string]($rt.deviceId)
-    $env:VITE_DEFAULT_SERVER_TOKEN = [string]($rt.serverToken)
-    $env:VITE_DEFAULT_CERT_FINGERPRINT = [string]($rt.certFingerprint)
-    $env:VITE_DEFAULT_INSECURE_TLS = if ($rt.insecureTls) { "true" } else { "false" }
+if (-not $SkipFrontendBuild) {
+    if (-not $NoCloudPreset -and $RuntimeConfigPath -and (Test-Path $RuntimeConfigPath)) {
+        $rt = Get-Content $RuntimeConfigPath -Raw | ConvertFrom-Json
+        $serverUrl = [string]($rt.publicServerUrl)
+        if (-not $serverUrl) { $serverUrl = [string]($rt.serverUrl) }
+        $env:VITE_DEFAULT_SERVER_URL = $serverUrl
+        $env:VITE_DEFAULT_DEVICE_ID = [string]($rt.deviceId)
+        $env:VITE_DEFAULT_SERVER_TOKEN = [string]($rt.serverToken)
+        $env:VITE_DEFAULT_CERT_FINGERPRINT = [string]($rt.certFingerprint)
+        $env:VITE_DEFAULT_INSECURE_TLS = if ($rt.insecureTls) { "true" } else { "false" }
 
-    $resolvedUpdateUrl = $UpdateBaseUrl.Trim()
-    if (-not $resolvedUpdateUrl -and $serverUrl) {
-        try {
-            $norm = $serverUrl -replace '^wss://', 'https://' -replace '^ws://', 'http://'
-            $uri = [System.Uri]$norm
-            if ($uri.Host) {
-                $resolvedUpdateUrl = "http://$($uri.Host):8765"
-            }
-        } catch {}
+        $resolvedUpdateUrl = $UpdateBaseUrl.Trim()
+        if (-not $resolvedUpdateUrl -and $serverUrl) {
+            try {
+                $norm = $serverUrl -replace '^wss://', 'https://' -replace '^ws://', 'http://'
+                $uri = [System.Uri]$norm
+                if ($uri.Host) {
+                    $resolvedUpdateUrl = "http://$($uri.Host):8765"
+                }
+            } catch {}
+        }
+        $env:VITE_DEFAULT_UPDATE_URL = $resolvedUpdateUrl
+        $cloudPresetInjected = $true
+        Write-Host "[LiteDesk PC Build] Cloud preset loaded: $($env:VITE_DEFAULT_SERVER_URL) | OTA=$($env:VITE_DEFAULT_UPDATE_URL) | device=$($env:VITE_DEFAULT_DEVICE_ID) (password NOT embedded)" -ForegroundColor Green
+    } else {
+        Remove-Item Env:VITE_DEFAULT_SERVER_URL -ErrorAction SilentlyContinue
+        Remove-Item Env:VITE_DEFAULT_DEVICE_ID -ErrorAction SilentlyContinue
+        Remove-Item Env:VITE_DEFAULT_SERVER_TOKEN -ErrorAction SilentlyContinue
+        Remove-Item Env:VITE_DEFAULT_CERT_FINGERPRINT -ErrorAction SilentlyContinue
+        Remove-Item Env:VITE_DEFAULT_INSECURE_TLS -ErrorAction SilentlyContinue
+        Remove-Item Env:VITE_DEFAULT_UPDATE_URL -ErrorAction SilentlyContinue
+        Write-Host "[LiteDesk PC Build] Building generic client without cloud preset." -ForegroundColor Yellow
     }
-    $env:VITE_DEFAULT_UPDATE_URL = $resolvedUpdateUrl
-    $cloudPresetInjected = $true
-    Write-Host "[LiteDesk PC Build] Cloud preset loaded: $($env:VITE_DEFAULT_SERVER_URL) | OTA=$($env:VITE_DEFAULT_UPDATE_URL) | device=$($env:VITE_DEFAULT_DEVICE_ID) (password NOT embedded)" -ForegroundColor Green
-} else {
-    Remove-Item Env:VITE_DEFAULT_SERVER_URL -ErrorAction SilentlyContinue
-    Remove-Item Env:VITE_DEFAULT_DEVICE_ID -ErrorAction SilentlyContinue
-    Remove-Item Env:VITE_DEFAULT_SERVER_TOKEN -ErrorAction SilentlyContinue
-    Remove-Item Env:VITE_DEFAULT_CERT_FINGERPRINT -ErrorAction SilentlyContinue
-    Remove-Item Env:VITE_DEFAULT_INSECURE_TLS -ErrorAction SilentlyContinue
-    Remove-Item Env:VITE_DEFAULT_UPDATE_URL -ErrorAction SilentlyContinue
-    Write-Host "[LiteDesk PC Build] Building generic client without cloud preset." -ForegroundColor Yellow
 }
 
-$nsisDir = Join-Path $clientDir "src-tauri\target\release\bundle\nsis"
+$nsisDir = Join-Path $desktopDir "target\release\bundle\nsis"
 if (Test-Path $nsisDir) {
     Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
-Push-Location $clientDir
+$tauriCli = Join-Path $webUiDir "node_modules\.bin\tauri.cmd"
+if (-not (Test-Path $tauriCli)) {
+    Push-Location $webUiDir
+    try {
+        & npm.cmd ci
+        if ($LASTEXITCODE -ne 0) { throw "npm ci failed while installing @tauri-apps/cli" }
+    } finally {
+        Pop-Location
+    }
+}
+
+Push-Location $desktopDir
 try {
-    & npm.cmd run tauri build -- --bundles nsis
+    $tauriArgs = @("build", "--bundles", "nsis")
+    if ($SkipFrontendBuild) {
+        $tauriArgs += @("--config", '{"build":{"beforeBuildCommand":""}}')
+    }
+    & $tauriCli @tauriArgs
     if ($LASTEXITCODE -ne 0) {
         throw "Tauri Windows build failed with exit code $LASTEXITCODE"
     }
 } finally {
     Pop-Location
+}
+
+# Compute deterministic webBundleSha256 if not supplied by tools/package.ps1
+if (-not $WebBundleSha256 -and (Test-Path $webDistDir)) {
+    $resolvedRoot = (Resolve-Path $webDistDir).Path.TrimEnd('\', '/')
+    $wFiles = Get-ChildItem -Path $resolvedRoot -Recurse -File | Sort-Object {
+        $_.FullName.Substring($resolvedRoot.Length).TrimStart('\', '/').Replace('\', '/')
+    }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($wf in $wFiles) {
+        $rel = $wf.FullName.Substring($resolvedRoot.Length).TrimStart('\', '/').Replace('\', '/')
+        $fh = (Get-FileHash -Path $wf.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+        [void]$sb.Append("$rel`:$fh`n")
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $WebBundleSha256 = ([BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($sb.ToString()))) -replace '-', '').ToUpperInvariant()
+    } finally {
+        $sha.Dispose()
+    }
 }
 
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
@@ -182,7 +229,7 @@ Copy-Item -Path $setupSrc.FullName -Destination $setupDst -Force
 $setupInfo = Get-Item $setupDst
 $setupHash = (Get-FileHash -Path $setupDst -Algorithm SHA256).Hash.ToUpper()
 
-$portableSrc = Join-Path $clientDir "src-tauri\target\release\litedesk-client.exe"
+$portableSrc = Join-Path $desktopDir "target\release\litedesk-client.exe"
 $portableHash = ""
 $portableSize = [int64]0
 if (Test-Path $portableSrc) {
@@ -205,14 +252,17 @@ $manifestPath = Join-Path $distDir "latest.json"
 $manifestJson = $manifestObj | ConvertTo-Json -Depth 4
 [System.IO.File]::WriteAllText($manifestPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
 
-# BUILD-01 #4: Release provenance manifest (commit, toolchains, tests, artifact SHA-256)
+# BUILD-01 #4: Release provenance manifest (commit, toolchains, tests, shared web bundle & artifact SHA-256)
 $provenanceObj = [ordered]@{
     product             = "LiteDesk Windows Client"
+    packageId           = [string]$tauriConf.identifier
+    otaChannel          = "/api/litedesk-pc/latest"
     versionName         = $version
     versionCode         = $verCode
     builtAtUtc          = [DateTimeOffset]::UtcNow.ToString("o")
     gitCommit           = $gitCommit
     gitDirty            = $gitDirty
+    webBundleSha256     = $WebBundleSha256
     cloudPresetInjected = $cloudPresetInjected
     passwordEmbedded    = $false
     toolchain           = [ordered]@{
@@ -259,12 +309,15 @@ Write-Host "  Installer  : $setupDst ($("{0:N2}" -f ($setupInfo.Length / 1MB)) M
 Write-Host "  Manifest   : $manifestPath"
 Write-Host "  Provenance : $provenancePath"
 Write-Host "  SHA-256    : $setupHash"
+if ($WebBundleSha256) {
+    Write-Host "  Web Bundle : $WebBundleSha256"
+}
 if (Test-Path $portableDst) {
     Write-Host "  Portable   : $portableDst ($("{0:N2}" -f ($portableSize / 1MB)) MB)"
 }
 
-# Auto-publish directly to 24/7 Cloud VPS OTA service (no agy-bridge or frpc needed)
-if (-not $SkipCloudUpload) {
+# Auto-publish directly to 24/7 Cloud VPS OTA service (optional, requires explicit local RuntimeConfigPath)
+if (-not $SkipCloudUpload -and $RuntimeConfigPath -and (Test-Path $RuntimeConfigPath)) {
     $bridgeDataDir = Split-Path -Parent $RuntimeConfigPath
     $cfgPath = Join-Path $bridgeDataDir "config.json"
     $vpsPath = Join-Path $bridgeDataDir "vps-config.json"
