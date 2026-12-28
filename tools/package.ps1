@@ -210,8 +210,13 @@ foreach ($target in $Targets) {
             if ($RuntimeConfigPath) { $pcArgs.RuntimeConfigPath = $RuntimeConfigPath }
             if ($UpdateBaseUrl) { $pcArgs.UpdateBaseUrl = $UpdateBaseUrl }
 
-            & (Join-Path $repoRoot "build-pc-client.ps1") @pcArgs
-            if ($LASTEXITCODE -ne 0) { throw "Desktop build failed" }
+            Push-Location $repoRoot
+            try {
+                & (Join-Path $repoRoot "build-pc-client.ps1") @pcArgs
+                if ($LASTEXITCODE -ne 0) { throw "Desktop build failed" }
+            } finally {
+                Pop-Location
+            }
 
             $tauriConf = Get-Content (Join-Path $repoRoot "apps\desktop\tauri.conf.json") -Raw | ConvertFrom-Json
             $ver = [string]$tauriConf.version
@@ -261,8 +266,13 @@ foreach ($target in $Targets) {
                 Changelog        = $Changelog
             }
             if ($SkipTests) { $apkArgs.SkipTests = $true }
-            & (Join-Path $appDir "build-apk.ps1") @apkArgs
-            if ($LASTEXITCODE -ne 0) { throw "android-controller build failed" }
+            Push-Location $appDir
+            try {
+                & (Join-Path $appDir "build-apk.ps1") @apkArgs
+                if ($LASTEXITCODE -ne 0) { throw "android-controller build failed" }
+            } finally {
+                Pop-Location
+            }
 
             $gradleText = Get-Content (Join-Path $appDir "app\build.gradle.kts") -Raw -Encoding UTF8
             $pkgId = [regex]::Match($gradleText, 'applicationId\s*=\s*"([^"]+)"').Groups[1].Value
@@ -311,8 +321,13 @@ foreach ($target in $Targets) {
                 Changelog        = $Changelog
             }
             if ($SkipTests) { $apkArgs.SkipTests = $true }
-            & (Join-Path $appDir "build-apk.ps1") @apkArgs
-            if ($LASTEXITCODE -ne 0) { throw "android-companion build failed" }
+            Push-Location $appDir
+            try {
+                & (Join-Path $appDir "build-apk.ps1") @apkArgs
+                if ($LASTEXITCODE -ne 0) { throw "android-companion build failed" }
+            } finally {
+                Pop-Location
+            }
 
             $gradleText = Get-Content (Join-Path $appDir "app\build.gradle.kts") -Raw -Encoding UTF8
             $pkgId = [regex]::Match($gradleText, 'applicationId\s*=\s*"([^"]+)"').Groups[1].Value
