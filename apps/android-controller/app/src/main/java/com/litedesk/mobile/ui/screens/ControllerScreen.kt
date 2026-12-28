@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.litedesk.mobile.model.RemoteTargetPreset
 import com.litedesk.mobile.ui.LiteDeskUiState
 import com.litedesk.mobile.ui.theme.EmeraldOk
-import com.litedesk.mobile.util.InviteLinkParser
+import com.litedesk.core.invite.InviteLinkParser
 
 @Composable
 fun ControllerScreen(

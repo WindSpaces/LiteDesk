@@ -1,5 +1,6 @@
 package com.antigravity.mobile.util
 
+import com.litedesk.core.invite.InviteValidationResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

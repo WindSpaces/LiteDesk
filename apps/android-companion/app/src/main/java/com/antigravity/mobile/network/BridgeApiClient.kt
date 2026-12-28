@@ -3,7 +3,7 @@ package com.antigravity.mobile.network
 import com.antigravity.mobile.model.AppUpdateInfo
 import com.antigravity.mobile.model.BridgeVerifyResponse
 import com.antigravity.mobile.model.ErrorEnvelope
-import com.antigravity.mobile.remote.LiteDeskRemoteInfo
+import com.litedesk.core.bridge.LiteDeskRemoteInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json

@@ -1,11 +1,11 @@
 package com.litedesk.mobile
 
 import android.view.KeyEvent
-import com.litedesk.mobile.gamepad.GamepadInputManager
-import com.litedesk.mobile.remote.CertificatePinningHelper
+import com.litedesk.core.bridge.CertificatePinningHelper
+import com.litedesk.core.gamepad.GamepadInputManager
+import com.litedesk.core.invite.InviteLinkParser
+import com.litedesk.core.invite.InviteValidationResult
 import com.litedesk.mobile.util.Argon2idHasher
-import com.litedesk.mobile.util.InviteLinkParser
-import com.litedesk.mobile.util.InviteValidationResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

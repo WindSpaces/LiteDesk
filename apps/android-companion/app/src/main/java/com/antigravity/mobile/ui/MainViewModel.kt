@@ -17,12 +17,12 @@ import com.antigravity.mobile.model.LinkItem
 import com.antigravity.mobile.model.RemoteComputerPreset
 import com.antigravity.mobile.model.ThemeMode
 import com.antigravity.mobile.network.BridgeApiClient
-import com.antigravity.mobile.remote.LiteDeskRemoteInfo
+import com.litedesk.core.bridge.LiteDeskRemoteInfo
+import com.litedesk.core.invite.InviteValidationResult
+import com.litedesk.core.invite.ParsedLiteDeskInvite
 import com.antigravity.mobile.util.AntigravityUrlParser
-import com.antigravity.mobile.util.InviteValidationResult
 import com.antigravity.mobile.util.NormalizedUrl
 import com.antigravity.mobile.util.PairingLinkParser
-import com.antigravity.mobile.util.ParsedLiteDeskInvite
 import com.antigravity.mobile.util.RemotePresetParser
 import com.antigravity.mobile.util.ScreenOrientationMode
 import kotlinx.coroutines.Job

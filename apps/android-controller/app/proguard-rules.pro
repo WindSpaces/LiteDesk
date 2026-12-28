@@ -17,6 +17,13 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class com.litedesk.mobile.model.**$$serializer { *; }
+-keep,includedescriptorclasses class com.litedesk.core.**$$serializer { *; }
+-keepclassmembers class com.litedesk.core.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.litedesk.core.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keepclassmembers class com.litedesk.mobile.model.** {
     *** Companion;
 }

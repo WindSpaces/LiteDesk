@@ -35,8 +35,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.litedesk.mobile.model.RemoteTargetPreset
-import com.litedesk.mobile.util.InviteLinkParser
-import com.litedesk.mobile.util.ParsedLiteDeskInvite
+import com.litedesk.core.invite.InviteLinkParser
+import com.litedesk.core.invite.ParsedLiteDeskInvite
 import com.litedesk.mobile.util.QrCodeGenerator
 
 @Composable

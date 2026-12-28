@@ -44,7 +44,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.litedesk.mobile.gamepad.GamepadInputManager
+import com.litedesk.core.gamepad.GamepadInputManager
 import com.litedesk.mobile.model.ScreenOrientationMode
 import com.litedesk.mobile.scanner.QrScannerScreen
 import com.litedesk.mobile.ui.LiteDeskTab

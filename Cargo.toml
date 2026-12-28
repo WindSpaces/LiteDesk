@@ -6,7 +6,7 @@ members = [
     "crates/host-agent",
     "crates/host-service",
 ]
-exclude = ["client/src-tauri"]
+exclude = ["apps/desktop"]
 
 [workspace.package]
 version = "0.1.0"

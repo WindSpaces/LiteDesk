@@ -32,8 +32,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.webkit.WebViewAssetLoader
-import com.antigravity.mobile.gamepad.GamepadInputManager
-import com.antigravity.mobile.remote.LiteDeskJsBridge
+import com.litedesk.core.bridge.LiteDeskJsBridge
+import com.litedesk.core.gamepad.GamepadInputManager
 
 private const val LITEDESK_ENTRY_URL = "https://appassets.androidplatform.net/assets/litedesk/index.html"
 
@@ -84,6 +84,7 @@ fun RemoteDesktopScreen(
             appContext = context.applicationContext,
             webViewProvider = { webViewRef },
             initialProfileProvider = { latestInitialProfile },
+            defaultClientName = "Antigravity Android",
             onSetFullscreen = { latestSetFullscreen(it) },
             onToggleOrientation = { latestToggleOrientation() },
             onExitRemote = { latestExit() },

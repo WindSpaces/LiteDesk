@@ -5,21 +5,21 @@ import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.litedesk.core.gamepad.AndroidGamepadInfo
+import com.litedesk.core.invite.InviteLinkParser
+import com.litedesk.core.invite.InviteValidationResult
+import com.litedesk.core.invite.ParsedLiteDeskInvite
+import com.litedesk.core.updater.SharedAppUpdateInfo
+import com.litedesk.core.updater.SharedAppUpdaterClient
 import com.litedesk.mobile.BuildConfig
 import com.litedesk.mobile.data.LiteDeskRepository
-import com.litedesk.mobile.gamepad.AndroidGamepadInfo
 import com.litedesk.mobile.host.AndroidHostRuntimeSnapshot
 import com.litedesk.mobile.host.LiteDeskAccessibilityService
 import com.litedesk.mobile.host.LiteDeskAndroidHostService
 import com.litedesk.mobile.model.AndroidHostConfig
-import com.litedesk.mobile.model.AppUpdateInfo
 import com.litedesk.mobile.model.LiteDeskAppSettings
 import com.litedesk.mobile.model.RemoteTargetPreset
 import com.litedesk.mobile.model.ScreenOrientationMode
-import com.litedesk.mobile.network.AppUpdaterClient
-import com.litedesk.mobile.util.InviteLinkParser
-import com.litedesk.mobile.util.InviteValidationResult
-import com.litedesk.mobile.util.ParsedLiteDeskInvite
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,7 +63,7 @@ data class AppUpdateUiState(
     val isDownloading: Boolean = false,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
-    val latestInfo: AppUpdateInfo? = null,
+    val latestInfo: SharedAppUpdateInfo? = null,
     val downloadedApkPath: String? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
@@ -113,7 +113,7 @@ sealed class LiteDeskUiEvent {
 class LiteDeskViewModel(
     private val repository: LiteDeskRepository,
     connectedPadsFlow: StateFlow<List<AndroidGamepadInfo>>,
-    private val updaterClient: AppUpdaterClient = AppUpdaterClient()
+    private val updaterClient: SharedAppUpdaterClient = SharedAppUpdaterClient("/api/litedesk-mobile/latest")
 ) : ViewModel() {
 
     private val currentTab = MutableStateFlow(LiteDeskTab.CONTROLLER)
@@ -416,7 +416,11 @@ class LiteDeskViewModel(
 
     fun checkForUpdate(silent: Boolean = false) {
         val curSettings = uiState.value.settings
-        val baseUrl = updaterClient.resolveUpdateBaseUrl(curSettings)
+        val baseUrl = updaterClient.resolveUpdateBaseUrl(
+            explicitUpdateUrl = curSettings.updateBaseUrl,
+            signalingServerUrl = curSettings.defaultServerUrl,
+            buildDefaultUpdateUrl = BuildConfig.DEFAULT_UPDATE_URL
+        )
         val token = curSettings.defaultServerToken.ifBlank { uiState.value.hostConfig.serverToken }
         if (baseUrl.isBlank()) {
             if (!silent) {
@@ -474,7 +478,11 @@ class LiteDeskViewModel(
 
     fun downloadAndInstallUpdate(cacheDir: File) {
         val curSettings = uiState.value.settings
-        val baseUrl = updaterClient.resolveUpdateBaseUrl(curSettings)
+        val baseUrl = updaterClient.resolveUpdateBaseUrl(
+            explicitUpdateUrl = curSettings.updateBaseUrl,
+            signalingServerUrl = curSettings.defaultServerUrl,
+            buildDefaultUpdateUrl = BuildConfig.DEFAULT_UPDATE_URL
+        )
         val token = curSettings.defaultServerToken.ifBlank { uiState.value.hostConfig.serverToken }
         val info = updateStateFlow.value.latestInfo
         if (baseUrl.isBlank() || info == null || !info.available) {

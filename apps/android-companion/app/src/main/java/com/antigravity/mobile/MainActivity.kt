@@ -42,7 +42,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.antigravity.mobile.gamepad.GamepadInputManager
+import com.litedesk.core.gamepad.GamepadInputManager
 import com.antigravity.mobile.scanner.QrScannerScreen
 import com.antigravity.mobile.ui.AppTab
 import com.antigravity.mobile.ui.MainViewModel

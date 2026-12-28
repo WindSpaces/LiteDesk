@@ -1,5 +1,6 @@
 package com.antigravity.mobile.remote
 
+import com.litedesk.core.bridge.CertificatePinningHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

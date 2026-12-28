@@ -16,9 +16,9 @@ import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import com.litedesk.mobile.MainActivity
 import com.litedesk.mobile.model.AndroidHostConfig
-import com.litedesk.mobile.remote.CertificatePinningHelper
+import com.litedesk.core.bridge.CertificatePinningHelper
+import com.litedesk.core.invite.InviteLinkParser
 import com.litedesk.mobile.util.Argon2idHasher
-import com.litedesk.mobile.util.InviteLinkParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

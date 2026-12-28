@@ -32,8 +32,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.webkit.WebViewAssetLoader
-import com.litedesk.mobile.gamepad.GamepadInputManager
-import com.litedesk.mobile.remote.LiteDeskJsBridge
+import com.litedesk.core.gamepad.GamepadInputManager
+import com.litedesk.core.bridge.LiteDeskJsBridge
 
 private const val LITEDESK_ENTRY_URL = "https://appassets.androidplatform.net/assets/litedesk/index.html"
 
