@@ -1,17 +1,18 @@
-name: LiteDesk Monorepo CI (Shared Core, Desktop, Dual Android & Python Services)
+name: LiteDesk CI (Shared Core, Desktop, Dual Android & Python Services)
 
 on:
   push:
     branches: [ main, master ]
-    tags:
-      - 'desktop-v*'
-      - 'android-controller-v*'
-      - 'android-companion-v*'
-      - 'antigravity-bridge-v*'
-      - 'ota-server-v*'
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,6 +30,7 @@ jobs:
       android_companion: ${{ steps.filter.outputs.android_companion }}
       bridge: ${{ steps.filter.outputs.bridge }}
       ota: ${{ steps.filter.outputs.ota }}
+      guards: ${{ steps.filter.outputs.guards }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -38,12 +40,14 @@ jobs:
             web:
               - 'web/remote-ui/**'
               - 'crates/**'
+              - 'Cargo.lock'
               - 'apps/desktop/**'
               - 'apps/android-controller/**'
               - 'apps/android-companion/**'
               - 'android/**'
             desktop:
               - 'crates/**'
+              - 'Cargo.lock'
               - 'web/remote-ui/**'
               - 'apps/desktop/**'
               - 'build-pc-client.ps1'
@@ -51,25 +55,39 @@ jobs:
             android_controller:
               - 'crates/protocol/**'
               - 'web/remote-ui/**'
-              - 'android/**'
+              - 'android/remote-core/**'
+              - 'android/invite/**'
+              - 'android/webview-bridge/**'
+              - 'android/gamepad/**'
+              - 'android/updater/**'
               - 'apps/android-controller/**'
               - 'tools/**'
             android_companion:
               - 'crates/protocol/**'
               - 'web/remote-ui/**'
-              - 'android/**'
+              - 'android/remote-core/**'
+              - 'android/invite/**'
+              - 'android/webview-bridge/**'
+              - 'android/gamepad/**'
               - 'apps/android-companion/**'
               - 'tools/**'
             bridge:
               - 'services/antigravity-bridge/**'
             ota:
               - 'services/ota-server/**'
+            guards:
+              - 'tools/**'
+              - 'build-pc-client.ps1'
+              - 'start-local-demo.ps1'
+              - 'apps/android-controller/build-apk.ps1'
+              - 'apps/android-companion/build-apk.ps1'
+              - 'services/antigravity-bridge/*.ps1'
 
   # 2. Build shared React/TypeScript WebUI ONCE and share across Desktop + Dual Android
   web-remote-ui:
     name: Shared Web Remote UI (Single Build)
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.web == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,11 +109,11 @@ jobs:
           path: web/remote-ui/dist
           if-no-files-found: error
 
-  # 3. Rust Workspace + Windows Desktop (apps/desktop)
+  # 3. Rust Workspace (--locked) + Windows Desktop (apps/desktop) + Release Guard Regression Tests
   windows-desktop:
     name: Rust Workspace & Windows Desktop (apps/desktop)
     needs: [ changes, web-remote-ui ]
-    if: always() && needs.web-remote-ui.result == 'success' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/desktop-v') || needs.changes.outputs.desktop == 'true')
+    if: always() && needs.web-remote-ui.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.desktop == 'true')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,36 +124,44 @@ jobs:
           cache-dependency-path: 'web/remote-ui/package-lock.json'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop -> apps/desktop/target
       - name: Download shared web/remote-ui/dist
         uses: actions/download-artifact@v4
         with:
           name: web-remote-ui-dist
           path: web/remote-ui/dist
-      - name: Install Tauri CLI dependencies
+      - name: Install Tauri CLI dependencies (locked)
         working-directory: web/remote-ui
         run: npm ci
-      - name: Run Rust workspace unit + closed-loop E2E tests
-        run: cargo test --workspace -- --nocapture
-      - name: Run Tauri desktop shell unit tests
-        run: cargo test --manifest-path apps/desktop/Cargo.toml --lib -- --nocapture
+      - name: Run Rust workspace unit + closed-loop E2E tests (--locked)
+        run: cargo test --locked --workspace -- --nocapture
+      - name: Run Tauri desktop shell unit tests (--locked)
+        run: cargo test --locked --manifest-path apps/desktop/Cargo.toml --lib -- --nocapture
+      - name: Run release guard & unsigned-rejection regression tests
+        shell: pwsh
+        run: .\tools\test-release-guards.ps1
       - name: Package Windows desktop installer reusing single Web bundle
         shell: pwsh
-        run: .\build-pc-client.ps1 -NoCloudPreset -SkipCloudUpload -SkipFrontendBuild -SkipTests -Changelog "CI verified clean build"
-      - name: Upload Windows installer & provenance
+        run: .\build-pc-client.ps1 -NoCloudPreset -SkipCloudUpload -SkipFrontendBuild -SkipTests -Changelog "CI verified build"
+      - name: Upload Windows CI artifacts & provenance
         uses: actions/upload-artifact@v4
         with:
-          name: litedesk-desktop-windows-x64
+          name: ci-litedesk-desktop-windows-x64
           path: |
             dist/LiteDesk-*-win-x64-setup.exe
+            dist/LiteDesk-*-win-x64-portable.exe
             dist/latest.json
             dist/build-provenance-*.json
           if-no-files-found: error
 
-  # 4. LiteDesk Standalone Android Controller (com.litedesk.mobile)
+  # 4. LiteDesk Standalone Android Controller (com.litedesk.mobile) - CI debug verification
   android-controller:
-    name: Android Controller (com.litedesk.mobile)
+    name: Android Controller Verification (com.litedesk.mobile)
     needs: [ changes, web-remote-ui ]
-    if: always() && needs.web-remote-ui.result == 'success' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/android-controller-v') || needs.changes.outputs.android_controller == 'true')
+    if: always() && needs.web-remote-ui.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.android_controller == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -155,11 +181,11 @@ jobs:
           chmod +x gradlew
           ./gradlew :updater:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug --no-daemon
 
-  # 5. Antigravity Android Companion (com.antigravity.mobile)
+  # 5. Antigravity Android Companion (com.antigravity.mobile) - CI debug verification & dep boundary check
   android-companion:
-    name: Android Companion (com.antigravity.mobile)
+    name: Android Companion Verification (com.antigravity.mobile)
     needs: [ changes, web-remote-ui ]
-    if: always() && needs.web-remote-ui.result == 'success' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/android-companion-v') || needs.changes.outputs.android_companion == 'true')
+    if: always() && needs.web-remote-ui.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.android_companion == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -173,17 +199,21 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
           cache: 'gradle'
-      - name: Test Android Companion & assemble debug APK
+      - name: Test Android Companion, verify ARCH-04 dep boundary & assemble debug APK
         working-directory: apps/android-companion
         run: |
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+          if ./gradlew :app:dependencies --configuration debugCompileClasspath --no-daemon | grep -q "project :updater"; then
+            echo "ARCH-04 violation: android-companion must not depend on :updater"
+            exit 1
+          fi
 
   # 6. Python Services (Antigravity Bridge + Multi-Product OTA Server)
   python-services:
     name: Python Services Tests (Bridge & OTA Server)
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.bridge == 'true' || needs.changes.outputs.ota == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.bridge == 'true' || needs.changes.outputs.ota == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -192,5 +222,17 @@ jobs:
           python-version: '3.12'
       - name: Test services/ota-server (auth, SHA-256, channel isolation & path safety)
         run: python -m unittest discover -s services/ota-server -p "test_*.py" -v
-      - name: Test services/antigravity-bridge
+      - name: Test services/antigravity-bridge (default paths, device scopes & revocation)
         run: python -m unittest discover -s services/antigravity-bridge -p "test_*.py" -v
+
+  # 7. Release Guard Regression Tests (when only tools/scripts changed)
+  release-guards:
+    name: Release Script & Guard Tests
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || (needs.changes.outputs.guards == 'true' && needs.changes.outputs.desktop != 'true')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run release guard regression suite
+        shell: pwsh
+        run: .\tools\test-release-guards.ps1

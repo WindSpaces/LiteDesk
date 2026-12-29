@@ -1,0 +1,193 @@
+name: LiteDesk Controlled Production Release
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+      - 'android-controller-v*'
+      - 'android-companion-v*'
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Targets to release (desktop, android-controller, android-companion, or all)'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - desktop
+          - android-controller
+          - android-companion
+      changelog:
+        description: 'Release notes summary'
+        required: false
+        default: 'Verified production release'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  LITEDESK_SUPPRESS_TOAST: "1"
+
+jobs:
+  # Controlled build, sign & 6-gate release verification inside protected environment
+  build-and-verify-release:
+    name: Build, Sign & Verify Production Release
+    runs-on: windows-latest
+    environment: production-release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout exact release commit (full history for provenance)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release targets from tag or workflow input
+        id: plan
+        shell: pwsh
+        run: |
+          $refName = "${{ github.ref_name }}"
+          $dispatchTargets = "${{ inputs.targets }}"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            if ($dispatchTargets -eq "all") {
+              $resolved = "desktop,android-controller,android-companion"
+            } else {
+              $resolved = $dispatchTargets
+            }
+          } elseif ($refName -like "desktop-v*") {
+            $resolved = "desktop"
+          } elseif ($refName -like "android-controller-v*") {
+            $resolved = "android-controller"
+          } elseif ($refName -like "android-companion-v*") {
+            $resolved = "android-companion"
+          } else {
+            throw "Unsupported release tag format: $refName"
+          }
+          "targets=$resolved" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved release targets: $resolved"
+
+      - name: Setup pinned Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+          cache-dependency-path: 'web/remote-ui/package-lock.json'
+
+      - name: Setup Rust stable toolchain (when desktop selected)
+        if: contains(steps.plan.outputs.targets, 'desktop')
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        if: contains(steps.plan.outputs.targets, 'desktop')
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop -> apps/desktop/target
+
+      - name: Setup JDK 17 (when Android targets selected)
+        if: contains(steps.plan.outputs.targets, 'android')
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Run release guard & Python service preflight checks
+        shell: pwsh
+        run: |
+          .\tools\test-release-guards.ps1
+          python -m unittest discover -s services/ota-server -p "test_*.py" -v
+          python -m unittest discover -s services/antigravity-bridge -p "test_*.py" -v
+
+      - name: Stage signing keystores securely outside workspace (RUNNER_TEMP)
+        if: contains(steps.plan.outputs.targets, 'android')
+        shell: pwsh
+        env:
+          LITEDESK_KEYSTORE_B64: ${{ secrets.LITEDESK_KEYSTORE_B64 }}
+          AGY_KEYSTORE_B64: ${{ secrets.AGY_KEYSTORE_B64 }}
+        run: |
+          $ksDir = Join-Path $env:RUNNER_TEMP "litedesk-release-keystores"
+          New-Item -ItemType Directory -Path $ksDir -Force | Out-Null
+          if ("${{ steps.plan.outputs.targets }}" -match "android-controller") {
+            if (-not $env:LITEDESK_KEYSTORE_B64) { throw "Missing required secret LITEDESK_KEYSTORE_B64" }
+            $ldPath = Join-Path $ksDir "litedesk-release.jks"
+            [IO.File]::WriteAllBytes($ldPath, [Convert]::FromBase64String($env:LITEDESK_KEYSTORE_B64))
+            "LITEDESK_KEYSTORE_PATH=$ldPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          if ("${{ steps.plan.outputs.targets }}" -match "android-companion") {
+            if (-not $env:AGY_KEYSTORE_B64) { throw "Missing required secret AGY_KEYSTORE_B64" }
+            $agyPath = Join-Path $ksDir "antigravity-release.jks"
+            [IO.File]::WriteAllBytes($agyPath, [Convert]::FromBase64String($env:AGY_KEYSTORE_B64))
+            "AGY_KEYSTORE_PATH=$agyPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      - name: Run unified packaging (single shared web/remote-ui build + locked deps + signed outputs)
+        shell: pwsh
+        env:
+          LITEDESK_STORE_PASSWORD: ${{ secrets.LITEDESK_STORE_PASSWORD }}
+          LITEDESK_KEY_ALIAS: ${{ secrets.LITEDESK_KEY_ALIAS }}
+          LITEDESK_KEY_PASSWORD: ${{ secrets.LITEDESK_KEY_PASSWORD }}
+          AGY_STORE_PASSWORD: ${{ secrets.AGY_STORE_PASSWORD }}
+          AGY_KEY_ALIAS: ${{ secrets.AGY_KEY_ALIAS }}
+          AGY_KEY_PASSWORD: ${{ secrets.AGY_KEY_PASSWORD }}
+        run: |
+          $targetList = "${{ steps.plan.outputs.targets }}".Split(',')
+          $notes = if ("${{ inputs.changelog }}") { "${{ inputs.changelog }}" } else { "Release ${{ github.ref_name }}" }
+          .\tools\package.ps1 -Targets $targetList -NoCloudPreset -Changelog $notes
+
+      - name: Enforce all 6 release verification gates (including per-package cert SHA-256 pinning)
+        shell: pwsh
+        env:
+          LITEDESK_RELEASE_CERT_SHA256: ${{ secrets.LITEDESK_RELEASE_CERT_SHA256 }}
+          ANTIGRAVITY_RELEASE_CERT_SHA256: ${{ secrets.ANTIGRAVITY_RELEASE_CERT_SHA256 }}
+        run: |
+          if ("${{ steps.plan.outputs.targets }}" -match "android-controller" -and (-not $env:LITEDESK_RELEASE_CERT_SHA256)) {
+            throw "Missing required secret LITEDESK_RELEASE_CERT_SHA256 for production release verification"
+          }
+          if ("${{ steps.plan.outputs.targets }}" -match "android-companion" -and (-not $env:ANTIGRAVITY_RELEASE_CERT_SHA256)) {
+            throw "Missing required secret ANTIGRAVITY_RELEASE_CERT_SHA256 for production release verification"
+          }
+          .\tools\verify-release.ps1 -ManifestPath dist\release-manifest.json
+
+      - name: Clean temporary keystores immediately
+        if: always()
+        shell: pwsh
+        run: |
+          $ksDir = Join-Path $env:RUNNER_TEMP "litedesk-release-keystores"
+          if (Test-Path $ksDir) { Remove-Item -Path $ksDir -Recurse -Force }
+
+      - name: Upload verified release bundle & provenance artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-release-${{ github.ref_name }}
+          path: |
+            dist/release-manifest.json
+            dist/LiteDesk-*-win-x64-setup.exe
+            dist/LiteDesk-*-win-x64-portable.exe
+            dist/LiteDeskMobile-*-release.apk
+            dist/LiteDesk-Android-*-release.apk
+            dist/build-provenance-*.json
+            apps/android-controller/dist/build-provenance-*.json
+            apps/android-companion/dist/build-provenance-*.json
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (tag triggers only, strictly after all gates pass)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/release-manifest.json
+            dist/LiteDesk-*-win-x64-setup.exe
+            dist/LiteDesk-*-win-x64-portable.exe
+            dist/LiteDeskMobile-*-release.apk
+            dist/LiteDesk-Android-*-release.apk
+            dist/build-provenance-*.json
