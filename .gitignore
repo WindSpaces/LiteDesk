@@ -2,7 +2,6 @@
 /target/
 /target-host-bundle/
 **/target/
-Cargo.lock
 
 # Node / Frontend
 node_modules/
@@ -12,12 +11,10 @@ dist/
 .vite/
 
 # Tauri & Windows bundles
+apps/desktop/gen/schemas/
 apps/desktop/gen/android/app/build/
 apps/desktop/gen/android/.gradle/
 apps/desktop/resources/*.exe
-client/src-tauri/gen/android/app/build/
-client/src-tauri/gen/android/.gradle/
-client/src-tauri/resources/*.exe
 
 # Android / Gradle (shared library modules + both Android apps)
 .gradle/

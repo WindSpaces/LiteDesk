@@ -93,7 +93,7 @@ if (-not $SkipTests) {
     Push-Location $repoRoot
     try {
         $env:LITEDESK_SUPPRESS_TOAST = "1"
-        & cargo test -p litedesk-protocol -p litedesk-server -p litedesk-host --lib
+        & cargo test --locked -p litedesk-protocol -p litedesk-server -p litedesk-host --lib
         if ($LASTEXITCODE -ne 0) { throw "Rust workspace unit tests failed" }
         $rustTestsPassed = $true
     } finally {
@@ -103,7 +103,7 @@ if (-not $SkipTests) {
     Write-Host "[LiteDesk PC Build] Preflight 3/3: Tauri desktop lib unit tests (apps/desktop)..." -ForegroundColor Cyan
     Push-Location $repoRoot
     try {
-        & cargo test --manifest-path apps/desktop/Cargo.toml --lib
+        & cargo test --locked --manifest-path apps/desktop/Cargo.toml --lib
         if ($LASTEXITCODE -ne 0) { throw "Tauri lib unit tests failed" }
         $tauriTestsPassed = $true
     } finally {
@@ -118,7 +118,7 @@ $hostBin = Join-Path $hostTargetDir "release\litedesk-host.exe"
 Write-Host "[LiteDesk PC Build] Building latest litedesk-host.exe..." -ForegroundColor Cyan
 Push-Location $repoRoot
 try {
-    & cargo build --release -p litedesk-host --target-dir $hostTargetDir
+    & cargo build --locked --release -p litedesk-host --target-dir $hostTargetDir
     if ($LASTEXITCODE -ne 0) { throw "cargo build litedesk-host failed" }
 } finally {
     Pop-Location
@@ -190,6 +190,7 @@ try {
     if ($SkipFrontendBuild) {
         $tauriArgs += @("--config", '{"build":{"beforeBuildCommand":""}}')
     }
+    $tauriArgs += @("--", "--locked")
     & $tauriCli @tauriArgs
     if ($LASTEXITCODE -ne 0) {
         throw "Tauri Windows build failed with exit code $LASTEXITCODE"
