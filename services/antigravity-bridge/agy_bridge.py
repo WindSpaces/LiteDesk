@@ -43,10 +43,27 @@ except Exception:
     HAS_QRCODE = False
 
 
-BRIDGE_VERSION = "2.5.0"
+BRIDGE_VERSION = "3.0.0"
 BASE_DIR = Path(__file__).resolve().parent
-DIST_DIR = BASE_DIR.parent / "dist"
-PC_CLIENT_DIST_DIR = BASE_DIR.parent.parent / "RemoteControl" / "dist"
+REPO_ROOT = BASE_DIR.parent.parent
+
+
+def resolve_default_dist_dir() -> Path:
+    env_override = (os.environ.get("LITEDESK_ANDROID_DIST_DIR") or "").strip()
+    if env_override:
+        return Path(env_override).expanduser().resolve()
+    return (REPO_ROOT / "dist").resolve()
+
+
+def resolve_default_pc_dist_dir() -> Path:
+    env_override = (os.environ.get("LITEDESK_PC_DIST_DIR") or "").strip()
+    if env_override:
+        return Path(env_override).expanduser().resolve()
+    return (REPO_ROOT / "dist").resolve()
+
+
+DIST_DIR = resolve_default_dist_dir()
+PC_CLIENT_DIST_DIR = resolve_default_pc_dist_dir()
 DATA_DIR = BASE_DIR / "data"
 CONFIG_PATH = DATA_DIR / "config.json"
 SESSIONS_PATH = DATA_DIR / "sessions.json"
@@ -945,8 +962,8 @@ class BridgeState:
         litedesk_port: int = 9443,
         litedesk_tls: bool = True,
         litedesk_cert_path: Path = LITEDESK_CERT_PATH,
-        dist_dir: Path = DIST_DIR,
-        pc_dist_dir: Path = PC_CLIENT_DIST_DIR,
+        dist_dir: Optional[Path] = None,
+        pc_dist_dir: Optional[Path] = None,
     ):
         self.config = config
         self.sessions_path = sessions_path
@@ -954,8 +971,8 @@ class BridgeState:
         self.litedesk_port = litedesk_port
         self.litedesk_tls = litedesk_tls
         self.litedesk_cert_path = litedesk_cert_path
-        self.dist_dir = dist_dir
-        self.pc_dist_dir = pc_dist_dir
+        self.dist_dir = dist_dir if dist_dir is not None else resolve_default_dist_dir()
+        self.pc_dist_dir = pc_dist_dir if pc_dist_dir is not None else resolve_default_pc_dist_dir()
         self._apk_hash_cache: Dict[Tuple[str, int, int], str] = {}
         self.lock = threading.RLock()
         self.sessions: Dict[str, Dict[str, Any]] = {}

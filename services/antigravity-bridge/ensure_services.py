@@ -46,11 +46,11 @@ LITEDESK_RUNTIME_PATH = DATA_DIR / "litedesk-runtime.json"
 LOCK_PATH = DATA_DIR / "services.lock"
 ELEVATED_LOG_PATH = DATA_DIR / "elevated-service.log"
 
-REMOTE_CONTROL_DIR = Path(os.environ.get("REMOTE_CONTROL_DIR") or str(Path(__file__).resolve().parents[2]))
-LITEDESK_SERVER_EXE = REMOTE_CONTROL_DIR / "target" / "release" / "litedesk-server.exe"
-LITEDESK_HOST_EXE = REMOTE_CONTROL_DIR / "target" / "release" / "litedesk-host.exe"
-LITEDESK_HOST_BUNDLE_EXE = REMOTE_CONTROL_DIR / "target-host-bundle" / "release" / "litedesk-host.exe"
-LITEDESK_SERVICE_EXE = REMOTE_CONTROL_DIR / "target" / "release" / "litedesk-service.exe"
+REPO_ROOT = Path(os.environ.get("LITEDESK_REPO_ROOT") or str(Path(__file__).resolve().parents[2]))
+LITEDESK_SERVER_EXE = REPO_ROOT / "target" / "release" / "litedesk-server.exe"
+LITEDESK_HOST_EXE = REPO_ROOT / "target" / "release" / "litedesk-host.exe"
+LITEDESK_HOST_BUNDLE_EXE = REPO_ROOT / "target-host-bundle" / "release" / "litedesk-host.exe"
+LITEDESK_SERVICE_EXE = REPO_ROOT / "target" / "release" / "litedesk-service.exe"
 LITEDESK_SERVICE_NAME = "LiteDeskService"
 INSTALL_ELEVATED_PS1 = BRIDGE_DIR / "install-elevated-service.ps1"
 
@@ -380,7 +380,7 @@ def probe_cloud_ota_status(vps: Optional[Dict[str, Any]] = None) -> Dict[str, An
 
 def ensure_litedesk(port: int = DEFAULT_LITEDESK_PORT) -> Dict[str, Any]:
     if not LITEDESK_HOST_EXE.is_file():
-        return {"available": False, "reason": f"未找到 LiteDesk 编译产物 ({REMOTE_CONTROL_DIR})"}
+        return {"available": False, "reason": f"未找到 LiteDesk 编译产物 ({REPO_ROOT})"}
 
     LITEDESK_CERTS_DIR.mkdir(parents=True, exist_ok=True)
 

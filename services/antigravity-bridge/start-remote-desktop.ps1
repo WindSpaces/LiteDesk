@@ -1,7 +1,7 @@
-param(
+﻿param(
     [int]$Port = 9443,
     [string]$DeviceId = "pc-main",
-    [string]$RemoteControlDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
     [switch]$PublicSignaling,
     [switch]$Restart
 )
@@ -19,8 +19,8 @@ $hostTomlPath = Join-Path $liteDeskDir "host.toml"
 $certPath = Join-Path $certsDir "server.crt"
 $keyPath = Join-Path $certsDir "server.key"
 
-$serverExe = Join-Path $RemoteControlDir "target\release\litedesk-server.exe"
-$hostExe = Join-Path $RemoteControlDir "target\release\litedesk-host.exe"
+$serverExe = Join-Path $RepoRoot "target\release\litedesk-server.exe"
+$hostExe = Join-Path $RepoRoot "target\release\litedesk-host.exe"
 $cloudflaredExe = Join-Path $bridgeDir "bin\cloudflared.exe"
 
 if (-not (Test-Path $serverExe)) { throw "未找到 litedesk-server.exe: $serverExe" }

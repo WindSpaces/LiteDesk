@@ -521,6 +521,56 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(safe_meta["fileName"], "LiteDesk-v2.7.0-win-x64-setup.exe")
 
+    def test_default_pc_dist_dir_resolves_repo_root_dist_and_env_override(self):
+        import os
+
+        expected_repo_dist = (Path(agy_bridge.__file__).resolve().parents[2] / "dist").resolve()
+        prev = os.environ.pop("LITEDESK_PC_DIST_DIR", None)
+        try:
+            default_state = agy_bridge.BridgeState(
+                self.state.config,
+                sessions_path=Path(self.tmpdir.name) / "sessions-default.json",
+                litedesk_runtime_path=self.litedesk_runtime,
+            )
+            self.assertEqual(default_state.pc_dist_dir.resolve(), expected_repo_dist)
+            self.assertNotIn("RemoteControl", str(default_state.pc_dist_dir))
+
+            override_dir = Path(self.tmpdir.name) / "override_pc_dist"
+            override_dir.mkdir(parents=True, exist_ok=True)
+            exe_bytes = b"MZdefault-path-installer-v3.5.4" * 64
+            exe_file = override_dir / "LiteDesk-v3.5.4-win-x64-setup.exe"
+            exe_file.write_bytes(exe_bytes)
+            expected_sha = hashlib.sha256(exe_bytes).hexdigest().upper()
+            (override_dir / "latest.json").write_text(
+                json.dumps(
+                    {
+                        "versionCode": 30504,
+                        "versionName": "3.5.4",
+                        "fileName": exe_file.name,
+                        "sizeBytes": len(exe_bytes),
+                        "sha256": expected_sha,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.environ["LITEDESK_PC_DIST_DIR"] = str(override_dir)
+            env_state = agy_bridge.BridgeState(
+                self.state.config,
+                sessions_path=Path(self.tmpdir.name) / "sessions-env.json",
+                litedesk_runtime_path=self.litedesk_runtime,
+            )
+            self.assertEqual(env_state.pc_dist_dir.resolve(), override_dir.resolve())
+            meta, resolved_path = env_state.get_latest_pc_client_info()
+            self.assertTrue(meta["available"])
+            self.assertEqual(meta["fileName"], exe_file.name)
+            self.assertEqual(meta["sha256"], expected_sha)
+            self.assertEqual(resolved_path.resolve(), exe_file.resolve())
+        finally:
+            if prev is None:
+                os.environ.pop("LITEDESK_PC_DIST_DIR", None)
+            else:
+                os.environ["LITEDESK_PC_DIST_DIR"] = prev
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
