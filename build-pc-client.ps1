@@ -184,11 +184,14 @@ if (-not (Test-Path $tauriCli)) {
     }
 }
 
+$noPrebuildCfg = $null
 Push-Location $desktopDir
 try {
     $tauriArgs = @("build", "--bundles", "nsis")
     if ($SkipFrontendBuild) {
-        $tauriArgs += @("--config", '{"build":{"beforeBuildCommand":""}}')
+        $noPrebuildCfg = Join-Path $env:TEMP ("litedesk-tauri-noprebuild-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".json")
+        [System.IO.File]::WriteAllText($noPrebuildCfg, '{"build":{"beforeBuildCommand":""}}', (New-Object System.Text.UTF8Encoding($false)))
+        $tauriArgs += @("--config", $noPrebuildCfg)
     }
     $tauriArgs += @("--", "--locked")
     & $tauriCli @tauriArgs
@@ -196,6 +199,9 @@ try {
         throw "Tauri Windows build failed with exit code $LASTEXITCODE"
     }
 } finally {
+    if ($noPrebuildCfg -and (Test-Path $noPrebuildCfg)) {
+        Remove-Item -Path $noPrebuildCfg -Force -ErrorAction SilentlyContinue
+    }
     Pop-Location
 }
 

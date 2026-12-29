@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -332,9 +333,14 @@ class BridgeTests(unittest.TestCase):
             "    print(json.dumps({'event':'result','result':{'conversation_id':'conv-mock-1','status':'SUCCESS','response':'你好，已收到：'+prompt,'duration_seconds':0.42,'num_turns':1,'usage':{'total_tokens':321}}}), flush=True)\n",
             encoding="utf-8",
         )
-        mock_bat = root / "mock_agy.bat"
-        mock_bat.write_text(f'@echo off\n"{sys.executable}" "{mock_py}" %*\n', encoding="utf-8")
-        self.state.config.agy_path = str(mock_bat)
+        if os.name == "nt":
+            mock_bin = root / "mock_agy.bat"
+            mock_bin.write_text(f'@echo off\n"{sys.executable}" "{mock_py}" %*\n', encoding="utf-8")
+        else:
+            mock_bin = root / "mock_agy.sh"
+            mock_bin.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{mock_py}" "$@"\n', encoding="utf-8")
+            mock_bin.chmod(0o755)
+        self.state.config.agy_path = str(mock_bin)
 
         _, created = self._req("/api/sessions", method="POST", body={"title": "流式测试", "model": "flash"})
         sid = created["session"]["id"]
