@@ -21,8 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.litedesk.core.invite.InviteLinkParser
 import com.litedesk.core.invite.ParsedLiteDeskInvite
-import com.antigravity.mobile.util.RemotePresetParser
 
 /**
  * LINK-01 #2/#4/#5: Unified invite confirmation dialog.
@@ -36,7 +36,7 @@ fun InviteConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    val serverHost = RemotePresetParser.extractServerHostLabel(invite.serverUrl)
+    val serverHost = InviteLinkParser.extractServerHostLabel(invite.serverUrl, fallback = "继承云端信令")
     val roleLabel = if (invite.role == "viewer") "👁 仅查看" else "🎮 允许控制"
     val permSummary = invite.summarizePermissionsNatural()
     val validityLabel = invite.formatRemainingValidity()

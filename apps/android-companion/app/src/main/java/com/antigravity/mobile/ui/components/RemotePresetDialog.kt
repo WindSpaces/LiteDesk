@@ -46,7 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.antigravity.mobile.model.RemoteComputerPreset
 import com.antigravity.mobile.ui.theme.LuminousCyan
-import com.antigravity.mobile.util.RemotePresetParser
+import com.litedesk.core.invite.InviteLinkParser
 
 @Composable
 fun RemotePresetDialog(
@@ -127,24 +127,16 @@ fun RemotePresetDialog(
                 OutlinedButton(
                     onClick = {
                         val clip = clipboard.getText()?.text
-                        val parsed = RemotePresetParser.parseShareText(clip)
+                        val parsed = InviteLinkParser.parseShareText(clip)
                         if (parsed.hasAnyField) {
-                            if (!parsed.deviceId.isNullOrBlank()) {
-                                deviceId = parsed.deviceId
-                                if (name.isBlank()) name = parsed.deviceId
+                            parsed.deviceId?.takeIf { it.isNotBlank() }?.let {
+                                deviceId = it
+                                if (name.isBlank()) name = it
                             }
-                            if (!parsed.password.isNullOrBlank()) {
-                                password = parsed.password
-                            }
-                            if (!parsed.serverUrl.isNullOrBlank()) {
-                                serverUrl = parsed.serverUrl
-                            }
-                            if (!parsed.serverToken.isNullOrBlank()) {
-                                serverToken = parsed.serverToken
-                            }
-                            if (!parsed.certFingerprint.isNullOrBlank()) {
-                                certFingerprint = parsed.certFingerprint
-                            }
+                            parsed.password?.takeIf { it.isNotBlank() }?.let { password = it }
+                            parsed.serverUrl?.takeIf { it.isNotBlank() }?.let { serverUrl = it }
+                            parsed.serverToken?.takeIf { it.isNotBlank() }?.let { serverToken = it }
+                            parsed.certFingerprint?.takeIf { it.isNotBlank() }?.let { certFingerprint = it }
                             pasteHint = "已自动识别并填入剪贴板中的电脑连接信息"
                         } else {
                             pasteHint = "剪贴板未包含 LiteDesk 连接信息（可在电脑端「允许控制本机」点击复制）"

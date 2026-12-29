@@ -18,12 +18,12 @@ import com.antigravity.mobile.model.RemoteComputerPreset
 import com.antigravity.mobile.model.ThemeMode
 import com.antigravity.mobile.network.BridgeApiClient
 import com.litedesk.core.bridge.LiteDeskRemoteInfo
+import com.litedesk.core.invite.InviteLinkParser
 import com.litedesk.core.invite.InviteValidationResult
 import com.litedesk.core.invite.ParsedLiteDeskInvite
 import com.antigravity.mobile.util.AntigravityUrlParser
 import com.antigravity.mobile.util.NormalizedUrl
 import com.antigravity.mobile.util.PairingLinkParser
-import com.antigravity.mobile.util.RemotePresetParser
 import com.antigravity.mobile.util.ScreenOrientationMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -464,8 +464,8 @@ class MainViewModel(
     }
 
     fun presentLiteDeskInviteForConfirmation(rawText: String?, sourceLabel: String): Boolean {
-        if (!RemotePresetParser.looksLikeInviteLink(rawText)) return false
-        when (val res = RemotePresetParser.validateInviteLink(rawText)) {
+        if (!InviteLinkParser.looksLikeInviteLink(rawText)) return false
+        when (val res = InviteLinkParser.validateInviteLink(rawText)) {
             is InviteValidationResult.Valid -> {
                 inviteOverlayFlow.value = InviteOverlayState(
                     pendingInvite = PendingLiteDeskInvite(invite = res.invite, sourceLabel = sourceLabel),

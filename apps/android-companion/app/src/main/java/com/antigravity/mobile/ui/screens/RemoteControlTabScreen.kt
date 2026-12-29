@@ -67,7 +67,7 @@ import com.antigravity.mobile.ui.theme.AmberWarn
 import com.antigravity.mobile.ui.theme.ElectricIndigo
 import com.antigravity.mobile.ui.theme.EmeraldOk
 import com.antigravity.mobile.ui.theme.LuminousCyan
-import com.antigravity.mobile.util.RemotePresetParser
+import com.litedesk.core.invite.InviteLinkParser
 
 @Composable
 fun RemoteControlTabScreen(
@@ -616,9 +616,9 @@ private fun RemotePresetItemCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val hostLabel = RemotePresetParser.extractServerHostLabel(
+    val hostLabel = InviteLinkParser.extractServerHostLabel(
         serverUrl = preset.serverUrl.ifBlank { defaultCloudServer },
-        fallbackLabel = "默认云端信令"
+        fallback = "默认云端信令"
     )
     Card(
         shape = RoundedCornerShape(18.dp),
