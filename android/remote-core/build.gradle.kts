@@ -22,8 +22,6 @@ android {
 }
 
 dependencies {
-    api(project(":invite"))
-    api(project(":webview-bridge"))
-    api(project(":gamepad"))
-    api(project(":updater"))
+    // Pure shared constants & lightweight data models only (ARCH-04).
+    // Feature modules (:invite, :webview-bridge, :gamepad, :updater) must be declared explicitly by each app.
 }
