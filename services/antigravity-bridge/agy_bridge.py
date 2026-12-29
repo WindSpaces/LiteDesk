@@ -67,10 +67,36 @@ PC_CLIENT_DIST_DIR = resolve_default_pc_dist_dir()
 DATA_DIR = BASE_DIR / "data"
 CONFIG_PATH = DATA_DIR / "config.json"
 SESSIONS_PATH = DATA_DIR / "sessions.json"
+DEVICES_PATH = DATA_DIR / "devices.json"
 LITEDESK_RUNTIME_PATH = DATA_DIR / "litedesk-runtime.json"
 LITEDESK_CERT_PATH = DATA_DIR / "litedesk" / "certs" / "server.crt"
 TUNNEL_STATE_PATH = DATA_DIR / "tunnel-state.json"
 PAIR_HTML_PATH = BASE_DIR / "pair.html"
+
+BRIDGE_ALL_SCOPES: Tuple[str, ...] = ("chat", "tools", "workspace", "remote", "updates")
+BRIDGE_DEFAULT_DEVICE_SCOPES: Tuple[str, ...] = ("chat", "updates")
+
+
+def normalize_device_scopes(raw_scopes: Any) -> List[str]:
+    if raw_scopes is None:
+        return list(BRIDGE_DEFAULT_DEVICE_SCOPES)
+    if isinstance(raw_scopes, str):
+        items = [x.strip().lower() for x in raw_scopes.split(",") if x.strip()]
+    elif isinstance(raw_scopes, (list, tuple, set)):
+        items = [str(x).strip().lower() for x in raw_scopes if str(x).strip()]
+    else:
+        raise ValueError("scopes 必须是字符串数组或逗号分隔列表")
+    if not items:
+        raise ValueError("scopes 不能为空，至少选择一个最小权限")
+    unknown = [s for s in items if s not in BRIDGE_ALL_SCOPES]
+    if unknown:
+        raise ValueError(f"包含不支持的权限 scope: {', '.join(unknown)}")
+    # Preserve canonical order and deduplicate
+    return [s for s in BRIDGE_ALL_SCOPES if s in items]
+
+
+def hash_device_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 DEFAULT_MODELS = [
     {"id": "", "label": "默认模型（跟随 CLI 设置）"},
@@ -964,9 +990,15 @@ class BridgeState:
         litedesk_cert_path: Path = LITEDESK_CERT_PATH,
         dist_dir: Optional[Path] = None,
         pc_dist_dir: Optional[Path] = None,
+        devices_path: Optional[Path] = None,
     ):
         self.config = config
         self.sessions_path = sessions_path
+        self.devices_path = (
+            devices_path
+            if devices_path is not None
+            else (sessions_path.parent / "devices.json" if sessions_path != SESSIONS_PATH else DEVICES_PATH)
+        )
         self.litedesk_runtime_path = litedesk_runtime_path
         self.litedesk_port = litedesk_port
         self.litedesk_tls = litedesk_tls
@@ -976,6 +1008,8 @@ class BridgeState:
         self._apk_hash_cache: Dict[Tuple[str, int, int], str] = {}
         self.lock = threading.RLock()
         self.sessions: Dict[str, Dict[str, Any]] = {}
+        self.devices: Dict[str, Dict[str, Any]] = {}
+        self._active_device_sockets: Dict[str, set] = {}
         self.workers: Dict[str, AgyStreamWorker] = {}
         self.running_sessions: set = set()
         self._agy_auth_cache: Tuple[float, Optional[bool], str] = (0.0, None, "正在后台检测 agy CLI...")
@@ -983,6 +1017,147 @@ class BridgeState:
         self._agy_check_in_progress = False
         self.tunnel_manager: Optional[CloudflareTunnelManager] = None
         self._load_sessions()
+        self._load_devices()
+
+    def _load_devices(self) -> None:
+        if self.devices_path.is_file():
+            try:
+                raw = json.loads(self.devices_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self.devices = raw
+            except Exception:
+                self.devices = {}
+
+    def _save_devices(self) -> None:
+        self.devices_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.devices_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self.devices, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.devices_path)
+
+    @staticmethod
+    def _public_device_view(rec: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "deviceId": rec.get("deviceId", ""),
+            "name": rec.get("name", ""),
+            "tokenPrefix": rec.get("tokenPrefix", ""),
+            "scopes": list(rec.get("scopes") or []),
+            "createdAt": rec.get("createdAt", 0),
+            "lastUsedAt": rec.get("lastUsedAt", 0),
+            "revoked": bool(rec.get("revoked", False)),
+            "revokedAt": rec.get("revokedAt", 0),
+        }
+
+    def issue_device_token(self, name: str, scopes: Any = None) -> Dict[str, Any]:
+        clean_name = (name or "").strip()[:64] or "Mobile Device"
+        valid_scopes = normalize_device_scopes(scopes)
+        device_id = f"dev_{secrets.token_hex(6)}"
+        raw_token = f"agyd_{secrets.token_urlsafe(32)}"
+        ts = now_ms()
+        rec = {
+            "deviceId": device_id,
+            "name": clean_name,
+            "tokenHash": hash_device_token(raw_token),
+            "tokenPrefix": raw_token[:12] + "...",
+            "scopes": valid_scopes,
+            "createdAt": ts,
+            "lastUsedAt": 0,
+            "revoked": False,
+            "revokedAt": 0,
+        }
+        with self.lock:
+            self.devices[device_id] = rec
+            self._save_devices()
+        return {
+            "device": self._public_device_view(rec),
+            "token": raw_token,
+        }
+
+    def list_devices(self) -> List[Dict[str, Any]]:
+        with self.lock:
+            items = [self._public_device_view(rec) for rec in self.devices.values()]
+        items.sort(key=lambda x: x.get("createdAt", 0), reverse=True)
+        return items
+
+    def register_device_socket(self, device_id: Optional[str], sock: Any) -> None:
+        if not device_id or sock is None:
+            return
+        with self.lock:
+            self._active_device_sockets.setdefault(device_id, set()).add(sock)
+
+    def unregister_device_socket(self, device_id: Optional[str], sock: Any) -> None:
+        if not device_id or sock is None:
+            return
+        with self.lock:
+            bucket = self._active_device_sockets.get(device_id)
+            if bucket is not None:
+                bucket.discard(sock)
+                if not bucket:
+                    self._active_device_sockets.pop(device_id, None)
+
+    def is_device_revoked(self, device_id: Optional[str]) -> bool:
+        if not device_id:
+            return False
+        with self.lock:
+            rec = self.devices.get(device_id)
+            return bool(rec is None or rec.get("revoked"))
+
+    def revoke_device(self, device_id: str) -> Optional[Dict[str, Any]]:
+        socks_to_close: List[Any] = []
+        with self.lock:
+            rec = self.devices.get(device_id)
+            if not rec:
+                return None
+            rec["revoked"] = True
+            rec["revokedAt"] = now_ms()
+            self._save_devices()
+            socks_to_close = list(self._active_device_sockets.pop(device_id, set()))
+            view = self._public_device_view(rec)
+        for sock in socks_to_close:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
+        return view
+
+    def authenticate_token(self, token: str, allow_litedesk_token: bool = False) -> Optional[Dict[str, Any]]:
+        if not token:
+            return None
+        candidate_hash = hash_device_token(token)
+        with self.lock:
+            for rec in self.devices.values():
+                stored_hash = str(rec.get("tokenHash") or "")
+                if stored_hash and secrets.compare_digest(candidate_hash, stored_hash):
+                    if rec.get("revoked"):
+                        return None
+                    rec["lastUsedAt"] = now_ms()
+                    self._save_devices()
+                    return {
+                        "kind": "device",
+                        "deviceId": rec["deviceId"],
+                        "name": rec["name"],
+                        "scopes": set(rec.get("scopes") or []),
+                    }
+        if self.config.token and secrets.compare_digest(token, self.config.token):
+            return {
+                "kind": "legacy_admin",
+                "deviceId": None,
+                "name": "local-admin",
+                "scopes": set(BRIDGE_ALL_SCOPES),
+            }
+        if allow_litedesk_token:
+            litedesk_token = self.get_litedesk_server_token()
+            if litedesk_token and secrets.compare_digest(token, litedesk_token):
+                return {
+                    "kind": "litedesk_pc",
+                    "deviceId": None,
+                    "name": "litedesk-pc",
+                    "scopes": {"updates", "remote"},
+                }
+        return None
 
     def _load_sessions(self) -> None:
         if self.sessions_path.is_file():
@@ -1306,8 +1481,11 @@ class BridgeState:
             "serverUrl": server_url,
             "publicServerUrl": public_server_url,
             "deviceId": device_id,
-            "password": str(raw.get("password") or ""),
-            "serverToken": str(raw.get("serverToken") or ""),
+            # BRIDGE-05: Never expose long-lived LiteDesk host password or global serverToken to paired mobile devices.
+            "password": "",
+            "serverToken": "",
+            "credentialsRedacted": True,
+            "authMode": "invite_or_manual",
             "certFingerprint": str(raw.get("certFingerprint") or ""),
             "insecureTls": bool(raw.get("insecureTls", False)),
             "hostRunning": host_running,
@@ -1637,18 +1815,37 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             return query["token"][0].strip()
         return ""
 
+    def _require_auth(
+        self,
+        query: Dict[str, List[str]],
+        required_scope: Optional[str] = None,
+        allow_litedesk_token: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        token = self._extract_token(query)
+        principal = self.state.authenticate_token(token, allow_litedesk_token=allow_litedesk_token)
+        if principal is None:
+            self._send_json({"error": "认证令牌无效、缺失或设备已被吊销"}, status=401)
+            return None
+        if required_scope and required_scope not in principal["scopes"]:
+            self._send_json(
+                {
+                    "error": f"权限不足：当前设备缺少 {required_scope} 权限",
+                    "requiredScope": required_scope,
+                    "grantedScopes": sorted(principal["scopes"]),
+                },
+                status=403,
+            )
+            return None
+        return principal
+
     def _check_auth(self, query: Dict[str, List[str]]) -> bool:
         token = self._extract_token(query)
-        return secrets.compare_digest(token, self.state.config.token)
+        return self.state.authenticate_token(token, allow_litedesk_token=False) is not None
 
     def _check_litedesk_pc_auth(self, query: Dict[str, List[str]]) -> bool:
         token = self._extract_token(query)
-        if not token:
-            return False
-        if secrets.compare_digest(token, self.state.config.token):
-            return True
-        litedesk_token = self.state.get_litedesk_server_token()
-        return bool(litedesk_token) and secrets.compare_digest(token, litedesk_token)
+        principal = self.state.authenticate_token(token, allow_litedesk_token=True)
+        return principal is not None and "updates" in principal["scopes"]
 
     def _is_loopback_client(self) -> bool:
         """
@@ -1729,6 +1926,22 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                     "agyAuthenticated": agy_ok,
                     "agyStatusMessage": agy_msg,
                     "version": BRIDGE_VERSION,
+                    "devices": self.state.list_devices(),
+                    "availableScopes": list(BRIDGE_ALL_SCOPES),
+                    "defaultScopes": list(BRIDGE_DEFAULT_DEVICE_SCOPES),
+                }
+            )
+            return
+
+        if path == "/api/local/devices":
+            if not self._is_loopback_client():
+                self._send_json({"error": "Forbidden"}, status=403)
+                return
+            self._send_json(
+                {
+                    "devices": self.state.list_devices(),
+                    "availableScopes": list(BRIDGE_ALL_SCOPES),
+                    "defaultScopes": list(BRIDGE_DEFAULT_DEVICE_SCOPES),
                 }
             )
             return
@@ -1739,16 +1952,20 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 return
             target_url = (query.get("url") or [f"http://{detect_primary_lan_ip()}:{self.state.config.port}"])[0].strip()
             name = (query.get("name") or [socket.gethostname()])[0].strip()
-            pair_uri = (
-                "antigravity://pair?"
-                + urllib.parse.urlencode(
-                    {
-                        "url": target_url,
-                        "token": self.state.config.token,
-                        "name": name,
-                    }
-                )
-            )
+            device_name = (query.get("deviceName") or [""])[0].strip()
+            qr_token = (query.get("deviceToken") or [""])[0].strip()
+            qr_params: Dict[str, str] = {"url": target_url, "name": name}
+            if device_name and not qr_token:
+                raw_scopes = (query.get("scopes") or [None])[0]
+                try:
+                    issued = self.state.issue_device_token(device_name, scopes=raw_scopes)
+                except ValueError as ve:
+                    self._send_json({"error": str(ve)}, status=400)
+                    return
+                qr_token = issued["token"]
+                qr_params["deviceId"] = issued["device"]["deviceId"]
+            qr_params["token"] = qr_token or self.state.config.token
+            pair_uri = "antigravity://pair?" + urllib.parse.urlencode(qr_params)
             svg = build_qr_svg(pair_uri)
             self._send_bytes(svg.encode("utf-8"), "image/svg+xml; charset=utf-8")
             return
@@ -1782,24 +1999,31 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             return
 
         # Single-tunnel WebSocket reverse proxy for LiteDesk signaling (wss://<tunnel>/ws/litedesk -> 127.0.0.1:9443)
-        # LiteDesk signaling enforces its own server_token + device_id + Argon2id password verification.
+        # BRIDGE-05: When paired devices exist or a token is supplied, require active 'remote' scope
+        # and track the socket so revoking a device immediately severs its WebSocket tunnel.
         if path == "/ws/litedesk":
-            self._handle_litedesk_ws_proxy()
+            ws_device_id: Optional[str] = None
+            raw_ws_token = self._extract_token(query)
+            with self.state.lock:
+                has_paired_devices = bool(self.state.devices)
+            if raw_ws_token or has_paired_devices:
+                principal = self._require_auth(query, required_scope="remote", allow_litedesk_token=True)
+                if principal is None:
+                    return
+                ws_device_id = principal.get("deviceId")
+            self._handle_litedesk_ws_proxy(device_id=ws_device_id)
             return
 
-        # Dedicated LiteDesk PC Windows client OTA update endpoints.
-        # Scoped auth: accepts LiteDesk serverToken (or bridge token) without granting chat/CLI access.
+        # Dedicated LiteDesk PC Windows client OTA update endpoints (requires 'updates' scope or LiteDesk serverToken).
         if path == "/api/litedesk-pc/latest":
-            if not self._check_litedesk_pc_auth(query):
-                self._send_json({"error": "更新令牌无效或缺失"}, status=401)
+            if self._require_auth(query, required_scope="updates", allow_litedesk_token=True) is None:
                 return
             meta, _ = self.state.get_latest_pc_client_info()
             self._send_json(meta)
             return
 
         if path == "/api/litedesk-pc/download":
-            if not self._check_litedesk_pc_auth(query):
-                self._send_json({"error": "更新令牌无效或缺失"}, status=401)
+            if self._require_auth(query, required_scope="updates", allow_litedesk_token=True) is None:
                 return
             meta, exe_path = self.state.get_latest_pc_client_info()
             if not meta.get("available") or exe_path is None or not exe_path.is_file():
@@ -1826,10 +2050,11 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 pass
             return
 
-        # All other /api/* routes require Bearer token
-        if not self._check_auth(query):
-            self._send_json({"error": "认证令牌无效或缺失"}, status=401)
+        # All other /api/* routes require valid device or admin Bearer token
+        principal = self._require_auth(query)
+        if principal is None:
             return
+        scopes = principal["scopes"]
 
         if path == "/api/auth/verify":
             agy_ok, agy_msg = self.state.check_agy_auth(force=("refresh" in query))
@@ -1838,8 +2063,11 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "version": BRIDGE_VERSION,
                     "hostname": socket.gethostname(),
-                    "defaultWorkspace": self.state.config.default_workspace,
-                    "workspaces": self.state.list_workspaces(),
+                    "deviceId": principal.get("deviceId"),
+                    "deviceName": principal.get("name"),
+                    "scopes": sorted(scopes),
+                    "defaultWorkspace": self.state.config.default_workspace if "workspace" in scopes else "",
+                    "workspaces": self.state.list_workspaces() if "workspace" in scopes else [],
                     "models": self.state._agy_models_cache,
                     "efforts": DEFAULT_EFFORTS,
                     "modes": DEFAULT_MODES,
@@ -1852,15 +2080,24 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/remote-desktop/info":
+            if "remote" not in scopes:
+                self._send_json({"error": "权限不足：当前设备缺少 remote 权限", "requiredScope": "remote"}, status=403)
+                return
             self._send_json(self.state.get_remote_desktop_info())
             return
 
         if path == "/api/app/latest":
+            if "updates" not in scopes:
+                self._send_json({"error": "权限不足：当前设备缺少 updates 权限", "requiredScope": "updates"}, status=403)
+                return
             meta, _ = self.state.get_latest_apk_info()
             self._send_json(meta)
             return
 
         if path == "/api/app/download":
+            if "updates" not in scopes:
+                self._send_json({"error": "权限不足：当前设备缺少 updates 权限", "requiredScope": "updates"}, status=403)
+                return
             meta, apk_path = self.state.get_latest_apk_info()
             if not meta.get("available") or apk_path is None or not apk_path.is_file():
                 self._send_json({"error": "云端尚未发布可用的 APK 安装包"}, status=404)
@@ -1887,14 +2124,23 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/workspaces":
+            if "workspace" not in scopes:
+                self._send_json({"error": "权限不足：当前设备缺少 workspace 权限", "requiredScope": "workspace"}, status=403)
+                return
             self._send_json({"workspaces": self.state.list_workspaces()})
             return
 
         if path == "/api/sessions":
+            if "chat" not in scopes:
+                self._send_json({"error": "权限不足：当前设备缺少 chat 权限", "requiredScope": "chat"}, status=403)
+                return
             self._send_json({"sessions": self.state.list_all_sessions()})
             return
 
         if path.startswith("/api/sessions/"):
+            if "chat" not in scopes:
+                self._send_json({"error": "权限不足：当前设备缺少 chat 权限", "requiredScope": "chat"}, status=403)
+                return
             session_id = urllib.parse.unquote(path[len("/api/sessions/"):])
             detail = self.state.get_session(session_id)
             if detail is None:
@@ -1972,12 +2218,61 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(e)}, status=500)
             return
 
-        if not self._check_auth(query):
-            self._send_json({"error": "认证令牌无效或缺失"}, status=401)
+        # Local-only device credential issuance (BRIDGE-05)
+        if path == "/api/local/devices":
+            if not self._is_loopback_client():
+                self._send_json({"error": "Forbidden"}, status=403)
+                return
+            body = self._read_json_body()
+            dev_name = str(body.get("name") or "").strip() or "Mobile Device"
+            raw_scopes = body.get("scopes")
+            try:
+                issued = self.state.issue_device_token(dev_name, scopes=raw_scopes)
+            except ValueError as ve:
+                self._send_json({"error": str(ve)}, status=400)
+                return
+            preferred_url = self.state.get_public_http_url() or f"http://{detect_primary_lan_ip()}:{self.state.config.port}"
+            pair_uri = "antigravity://pair?" + urllib.parse.urlencode(
+                {
+                    "url": preferred_url,
+                    "token": issued["token"],
+                    "name": socket.gethostname(),
+                    "deviceId": issued["device"]["deviceId"],
+                }
+            )
+            self._send_json(
+                {
+                    "ok": True,
+                    "device": issued["device"],
+                    "token": issued["token"],
+                    "pairUri": pair_uri,
+                },
+                status=201,
+            )
             return
+
+        principal = self._require_auth(query, required_scope="chat")
+        if principal is None:
+            return
+        scopes = principal["scopes"]
 
         if path == "/api/sessions":
             body = self._read_json_body()
+            req_mode = str(body.get("mode") or "").strip()
+            if not req_mode:
+                body["mode"] = "auto" if "tools" in scopes else "plan"
+            elif req_mode != "plan" and "tools" not in scopes:
+                self._send_json(
+                    {"error": "权限不足：当前设备缺少 tools 权限，仅允许 plan 只读模式", "requiredScope": "tools"},
+                    status=403,
+                )
+                return
+            if str(body.get("workspace") or "").strip() and "workspace" not in scopes:
+                self._send_json(
+                    {"error": "权限不足：当前设备缺少 workspace 权限，禁止指定工作区", "requiredScope": "workspace"},
+                    status=403,
+                )
+                return
             sess = self.state.create_session(body)
             self._send_json({"session": sess}, status=201)
             return
@@ -1990,7 +2285,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/sessions/") and path.endswith("/messages"):
             session_id = urllib.parse.unquote(path[len("/api/sessions/"):-len("/messages")])
-            self._handle_stream_message(session_id)
+            self._handle_stream_message(session_id, principal=principal)
             return
 
         self._send_json({"error": "Not Found"}, status=404)
@@ -1999,13 +2294,26 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         query = urllib.parse.parse_qs(parsed.query)
-        if not self._check_auth(query):
-            self._send_json({"error": "认证令牌无效或缺失"}, status=401)
+        principal = self._require_auth(query, required_scope="chat")
+        if principal is None:
             return
+        scopes = principal["scopes"]
 
         if path.startswith("/api/sessions/"):
             session_id = urllib.parse.unquote(path[len("/api/sessions/"):])
             body = self._read_json_body()
+            if "mode" in body and str(body.get("mode") or "").strip() != "plan" and "tools" not in scopes:
+                self._send_json(
+                    {"error": "权限不足：当前设备缺少 tools 权限", "requiredScope": "tools"},
+                    status=403,
+                )
+                return
+            if "workspace" in body and str(body.get("workspace") or "").strip() and "workspace" not in scopes:
+                self._send_json(
+                    {"error": "权限不足：当前设备缺少 workspace 权限", "requiredScope": "workspace"},
+                    status=403,
+                )
+                return
             updated = self.state.update_session(session_id, body)
             if not updated:
                 self._send_json({"error": "会话不存在或不支持修改"}, status=404)
@@ -2019,8 +2327,21 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         query = urllib.parse.parse_qs(parsed.query)
-        if not self._check_auth(query):
-            self._send_json({"error": "认证令牌无效或缺失"}, status=401)
+
+        # Local-only single-device revocation (BRIDGE-05)
+        if path.startswith("/api/local/devices/"):
+            if not self._is_loopback_client():
+                self._send_json({"error": "Forbidden"}, status=403)
+                return
+            dev_id = urllib.parse.unquote(path[len("/api/local/devices/"):]).strip()
+            revoked = self.state.revoke_device(dev_id)
+            if revoked is None:
+                self._send_json({"error": "设备不存在"}, status=404)
+                return
+            self._send_json({"ok": True, "device": revoked})
+            return
+
+        if self._require_auth(query, required_scope="chat") is None:
             return
 
         if path.startswith("/api/sessions/"):
@@ -2031,7 +2352,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json({"error": "Not Found"}, status=404)
 
-    def _handle_litedesk_ws_proxy(self) -> None:
+    def _handle_litedesk_ws_proxy(self, device_id: Optional[str] = None) -> None:
         upgrade = (self.headers.get("Upgrade") or "").strip().lower()
         if upgrade != "websocket":
             self._send_json({"error": "需要 WebSocket Upgrade 请求"}, status=426)
@@ -2106,6 +2427,8 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             client_sock = self.connection
             client_rfile = self.rfile
             done_evt = threading.Event()
+            self.state.register_device_socket(device_id, client_sock)
+            self.state.register_device_socket(device_id, upstream)
 
             def _c2u() -> None:
                 try:
@@ -2148,6 +2471,8 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             pass
         finally:
+            self.state.unregister_device_socket(device_id, self.connection)
+            self.state.unregister_device_socket(device_id, upstream)
             try:
                 if upstream is not None:
                     upstream.close()
@@ -2171,7 +2496,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             return False
 
-    def _handle_stream_message(self, session_id: str) -> None:
+    def _handle_stream_message(self, session_id: str, principal: Optional[Dict[str, Any]] = None) -> None:
         if session_id.startswith("desktop:"):
             self._send_json({"error": "电脑桌面历史会话为只读同步模式，请点击新建原生会话进行实时对话"}, status=400)
             return
@@ -2182,14 +2507,27 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "消息内容不能为空"}, status=400)
             return
 
+        device_id = principal.get("deviceId") if principal else None
+        principal_scopes = principal.get("scopes") if principal else set(BRIDGE_ALL_SCOPES)
+
         with self.state.lock:
-            if session_id not in self.state.sessions:
+            sess = self.state.sessions.get(session_id)
+            if sess is None:
                 self._send_json({"error": "会话不存在"}, status=404)
+                return
+            sess_mode = str(sess.get("mode") or "auto").strip()
+            if sess_mode != "plan" and "tools" not in principal_scopes:
+                self._send_json(
+                    {"error": "权限不足：当前会话启用了工具执行，设备缺少 tools 权限", "requiredScope": "tools"},
+                    status=403,
+                )
                 return
             if session_id in self.state.running_sessions:
                 self._send_json({"error": "当前会话正在回复中，请稍候或先点击停止"}, status=409)
                 return
             self.state.running_sessions.add(session_id)
+
+        self.state.register_device_socket(device_id, self.connection)
 
         user_msg = {
             "id": f"u-{uuid.uuid4().hex[:10]}",
@@ -2230,6 +2568,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             last_ping = time.time()
             while True:
+                if device_id and self.state.is_device_revoked(device_id):
+                    error_msg = "设备访问权限已被电脑端吊销"
+                    self._write_sse("error", {"message": error_msg, "revoked": True, "needsAuth": True, "authUrl": ""})
+                    break
                 try:
                     line = worker.stdout_queue.get(timeout=0.5)
                 except queue.Empty:
@@ -2369,6 +2711,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             error_msg = str(exc)
             self._write_sse("error", {"message": error_msg, "needsAuth": False, "authUrl": ""})
         finally:
+            self.state.unregister_device_socket(device_id, self.connection)
             with self.state.lock:
                 self.state.running_sessions.discard(session_id)
 

@@ -211,8 +211,10 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(info["serverUrl"], "wss://192.168.18.141:9443")
         self.assertEqual(info["publicServerUrl"], "wss://demo-signal.trycloudflare.com")
         self.assertEqual(info["deviceId"], "pc-main")
-        self.assertEqual(info["password"], "test-pass-99")
-        self.assertEqual(info["serverToken"], "tok-abc-123")
+        # BRIDGE-05: Long-lived host password & global serverToken must NEVER be returned to mobile devices
+        self.assertEqual(info["password"], "")
+        self.assertEqual(info["serverToken"], "")
+        self.assertTrue(info["credentialsRedacted"])
         self.assertEqual(info["certFingerprint"], "AA:BB:CC:DD")
         self.assertIsInstance(info["hostRunning"], bool)
         self.assertIsInstance(info["serverRunning"], bool)
@@ -570,6 +572,119 @@ class BridgeTests(unittest.TestCase):
                 os.environ.pop("LITEDESK_PC_DIST_DIR", None)
             else:
                 os.environ["LITEDESK_PC_DIST_DIR"] = prev
+
+    def test_device_level_pairing_scopes_last_used_and_revocation(self):
+        # 1. Proxy-forwarded calls cannot manage local devices
+        proxy_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/local/devices",
+            headers={"X-Forwarded-For": "203.0.113.10"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_proxy:
+            urllib.request.urlopen(proxy_req, timeout=5)
+        self.assertEqual(ctx_proxy.exception.code, 403)
+
+        # 2. Mint Device A (minimal scopes: chat + updates only) and Device B (full scopes)
+        code_a, issued_a = self._req(
+            "/api/local/devices",
+            method="POST",
+            body={"name": "Pixel 9", "scopes": ["chat", "updates"]},
+            token=None,
+        )
+        self.assertEqual(code_a, 201)
+        dev_a_id = issued_a["device"]["deviceId"]
+        tok_a = issued_a["token"]
+        self.assertIn("deviceId=" + dev_a_id, issued_a["pairUri"])
+
+        code_b, issued_b = self._req(
+            "/api/local/devices",
+            method="POST",
+            body={"name": "iPad Pro", "scopes": ["chat", "tools", "workspace", "remote", "updates"]},
+            token=None,
+        )
+        self.assertEqual(code_b, 201)
+        dev_b_id = issued_b["device"]["deviceId"]
+        tok_b = issued_b["token"]
+        self.assertNotEqual(tok_a, tok_b)
+        self.assertNotEqual(dev_a_id, dev_b_id)
+
+        # 3. Scope isolation for Device A (allowed: chat/plan + updates; denied 403: tools/workspace/remote)
+        code, sessions_a = self._req("/api/sessions", token=tok_a)
+        self.assertEqual(code, 200)
+        self.assertIn("sessions", sessions_a)
+
+        code, upd_a = self._req("/api/app/latest", token=tok_a)
+        self.assertEqual(code, 200)
+
+        code, plan_sess = self._req(
+            "/api/sessions",
+            method="POST",
+            body={"title": "只读规划", "mode": "plan"},
+            token=tok_a,
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(plan_sess["session"]["mode"], "plan")
+
+        for denied_path, method, payload in [
+            ("/api/workspaces", "GET", None),
+            ("/api/remote-desktop/info", "GET", None),
+            ("/api/sessions", "POST", {"title": "越权工具", "mode": "auto"}),
+            ("/api/sessions", "POST", {"title": "越权工作区", "mode": "plan", "workspace": self.tmpdir.name}),
+        ]:
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._req(denied_path, method=method, body=payload, token=tok_a)
+            self.assertEqual(ctx.exception.code, 403, f"Expected 403 for {method} {denied_path}")
+
+        # WebSocket /ws/litedesk must reject Device A (missing 'remote' scope -> 403)
+        with self.assertRaises(urllib.error.HTTPError) as ctx_ws_a:
+            self._req("/ws/litedesk", token=tok_a)
+        self.assertEqual(ctx_ws_a.exception.code, 403)
+
+        # 4. Device B has full scopes and still NEVER receives raw LiteDesk host password or global serverToken
+        self.litedesk_runtime.write_text(
+            json.dumps(
+                {
+                    "serverUrl": "wss://192.168.1.9:9443",
+                    "deviceId": "pc-work",
+                    "password": "super-secret-host-password",
+                    "serverToken": "global-secret-server-token",
+                    "certFingerprint": "11:22:33",
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, ws_b = self._req("/api/workspaces", token=tok_b)
+        self.assertEqual(code, 200)
+        code, rd_b = self._req("/api/remote-desktop/info", token=tok_b)
+        self.assertEqual(code, 200)
+        self.assertTrue(rd_b["available"])
+        self.assertEqual(rd_b["password"], "")
+        self.assertEqual(rd_b["serverToken"], "")
+        self.assertTrue(rd_b["credentialsRedacted"])
+
+        # 5. Local device listing tracks lastUsedAt and never exposes tokenHash/token
+        code, listed = self._req("/api/local/devices", token=None)
+        self.assertEqual(code, 200)
+        by_id = {d["deviceId"]: d for d in listed["devices"]}
+        self.assertGreater(by_id[dev_a_id]["lastUsedAt"], 0)
+        self.assertGreater(by_id[dev_b_id]["lastUsedAt"], 0)
+        self.assertNotIn("tokenHash", by_id[dev_a_id])
+        self.assertNotIn("token", by_id[dev_a_id])
+
+        # 6. Revoking Device A blocks Device A everywhere immediately while Device B stays 100% operational
+        code, rev = self._req(f"/api/local/devices/{dev_a_id}", method="DELETE", token=None)
+        self.assertEqual(code, 200)
+        self.assertTrue(rev["device"]["revoked"])
+
+        for revoked_path in ["/api/sessions", "/api/app/latest", "/api/app/download", "/api/remote-desktop/info", "/ws/litedesk"]:
+            with self.assertRaises(urllib.error.HTTPError) as ctx_rev:
+                self._req(revoked_path, token=tok_a)
+            self.assertEqual(ctx_rev.exception.code, 401, f"Expected 401 after revocation on {revoked_path}")
+
+        # Device B is completely unaffected by Device A revocation
+        code, ok_b = self._req("/api/sessions", token=tok_b)
+        self.assertEqual(code, 200)
+        code, rd_b2 = self._req("/api/remote-desktop/info", token=tok_b)
+        self.assertEqual(code, 200)
 
 
 if __name__ == "__main__":

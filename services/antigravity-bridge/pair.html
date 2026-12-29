@@ -228,6 +228,28 @@
       </div>
     </div>
 
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <div>
+          <strong style="color:var(--text);font-size:15px;">设备级配对与最小权限管理（推荐）</strong>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">为每台手机签发独立设备令牌并按权限勾选范围，可随时查看最近使用时间并单独吊销。</div>
+        </div>
+        <button onclick="loadDevices()">刷新设备列表</button>
+      </div>
+      <div class="input-row" style="margin-bottom:10px;">
+        <input id="newDeviceName" type="text" placeholder="新设备名称（例如：我的主力手机 / iPad）" />
+        <button class="primary" onclick="issueDeviceCredential()">签发设备配对码</button>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted);margin-bottom:14px;">
+        <label><input type="checkbox" class="scope-cb" value="chat" checked /> 对话 (chat)</label>
+        <label><input type="checkbox" class="scope-cb" value="updates" checked /> 检查更新 (updates)</label>
+        <label><input type="checkbox" class="scope-cb" value="remote" /> 远程桌面入口 (remote)</label>
+        <label><input type="checkbox" class="scope-cb" value="workspace" /> 工作区列表 (workspace)</label>
+        <label><input type="checkbox" class="scope-cb" value="tools" /> 工具执行 (tools)</label>
+      </div>
+      <div id="deviceList" style="display:grid;gap:8px;font-size:12px;"></div>
+    </div>
+
     <div class="card" style="font-size:13px;color:var(--muted);line-height:1.7;">
       <strong style="color:var(--text);">外网 / 4G / 5G 连接说明：</strong><br />
       1. 同一 Wi-Fi 下直接使用上方默认局域网 IP 扫码即可连接（若首次连不上，请确保 Windows 防火墙放行 TCP 8765 端口）。<br />
@@ -251,13 +273,98 @@
       navigator.clipboard.writeText(el.value).then(() => showToast('已复制到剪贴板'));
     }
 
+    let activePairToken = '';
+
     function refreshQr() {
       if (!pairData) return;
       const url = document.getElementById('urlInput').value.trim() || pairData.primaryUrl;
-      const qrSrc = `/api/pair-qr.svg?url=${encodeURIComponent(url)}&name=${encodeURIComponent(pairData.hostname)}`;
+      const tok = activePairToken || pairData.token;
+      const qrSrc = `/api/pair-qr.svg?url=${encodeURIComponent(url)}&name=${encodeURIComponent(pairData.hostname)}&deviceToken=${encodeURIComponent(tok)}`;
       document.getElementById('qrImg').src = qrSrc;
-      const pairUri = `antigravity://pair?url=${encodeURIComponent(url)}&token=${encodeURIComponent(pairData.token)}&name=${encodeURIComponent(pairData.hostname)}`;
+      const pairUri = `antigravity://pair?url=${encodeURIComponent(url)}&token=${encodeURIComponent(tok)}&name=${encodeURIComponent(pairData.hostname)}`;
       document.getElementById('pairUriInput').value = pairUri;
+    }
+
+    function fmtTime(ms) {
+      if (!ms) return '尚未使用';
+      return new Date(ms).toLocaleString();
+    }
+
+    async function loadDevices() {
+      const box = document.getElementById('deviceList');
+      if (!box) return;
+      try {
+        const res = await fetch('/api/local/devices');
+        const data = await res.json();
+        const list = data.devices || [];
+        if (!list.length) {
+          box.innerHTML = '<div style="color:var(--muted);">暂无已签发的独立设备凭据，请在上方输入设备名并点击「签发设备配对码」。</div>';
+          return;
+        }
+        box.innerHTML = '';
+        list.forEach(dev => {
+          const row = document.createElement('div');
+          row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:var(--card2);border:1px solid var(--border);';
+          const info = document.createElement('div');
+          const titleLine = document.createElement('div');
+          titleLine.style.cssText = 'color:var(--text);font-weight:600;';
+          titleLine.textContent = `${dev.name} (${dev.deviceId}) · `;
+          const badge = document.createElement('span');
+          badge.style.color = dev.revoked ? '#f87171' : '#34d399';
+          badge.textContent = dev.revoked ? '已吊销' : '正常';
+          titleLine.appendChild(badge);
+          const metaLine = document.createElement('div');
+          metaLine.style.cssText = 'color:var(--muted);margin-top:3px;';
+          metaLine.textContent = `权限：${(dev.scopes || []).join(', ')} · 最近使用：${fmtTime(dev.lastUsedAt)}`;
+          info.appendChild(titleLine);
+          info.appendChild(metaLine);
+          row.appendChild(info);
+          if (!dev.revoked) {
+            const btn = document.createElement('button');
+            btn.textContent = '吊销设备';
+            btn.style.color = '#fca5a5';
+            btn.onclick = () => revokeDevice(dev.deviceId, dev.name);
+            row.appendChild(btn);
+          }
+          box.appendChild(row);
+        });
+      } catch (e) {
+        box.textContent = '加载设备列表失败: ' + e.message;
+      }
+    }
+
+    async function issueDeviceCredential() {
+      const name = (document.getElementById('newDeviceName').value || '').trim() || 'Mobile Device';
+      const scopes = Array.from(document.querySelectorAll('.scope-cb:checked')).map(cb => cb.value);
+      if (!scopes.length) {
+        showToast('请至少勾选一项权限');
+        return;
+      }
+      const res = await fetch('/api/local/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, scopes })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || '签发失败');
+        return;
+      }
+      activePairToken = data.token;
+      document.getElementById('tokenInput').value = data.token;
+      refreshQr();
+      showToast(`已为「${data.device.name}」签发独立配对二维码`);
+      await loadDevices();
+    }
+
+    async function revokeDevice(deviceId, name) {
+      const res = await fetch('/api/local/devices/' + encodeURIComponent(deviceId), { method: 'DELETE' });
+      if (res.ok) {
+        showToast(`已吊销设备「${name}」的所有访问权限`);
+        await loadDevices();
+      } else {
+        showToast('吊销失败');
+      }
     }
 
     async function reconnectTunnel() {
@@ -394,6 +501,7 @@
       }
 
       refreshQr();
+      await loadDevices();
     }
 
     loadInfo();
